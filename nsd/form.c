@@ -476,6 +476,7 @@ ParseQuery(char *form, Ns_Set *set, Tcl_Encoding encoding, bool translate)
     while (p != NULL) {
         char       *v;
         const char *k;
+        Ns_ReturnCode keyStatus, valueStatus = NS_OK;
 
         k = p;
         p = strchr(p, INTCHAR('&'));
@@ -487,11 +488,11 @@ ParseQuery(char *form, Ns_Set *set, Tcl_Encoding encoding, bool translate)
             *v = '\0';
         }
         Tcl_DStringSetLength(&kds, 0);
-        k = Ns_UrlQueryDecode(&kds, k, encoding, &result);
+        k = Ns_UrlQueryDecode(&kds, k, encoding, &keyStatus);
         if (v != NULL) {
             Tcl_DStringSetLength(&vds, 0);
 
-            (void) Ns_UrlQueryDecode(&vds, v+1, encoding, &result);
+            (void) Ns_UrlQueryDecode(&vds, v+1, encoding, &valueStatus);
             *v = '=';
             v = vds.string;
             if (translate) {
@@ -516,8 +517,10 @@ ParseQuery(char *form, Ns_Set *set, Tcl_Encoding encoding, bool translate)
                 }
             }
         }
-        if (result == TCL_OK) {
+        if (keyStatus == NS_OK && valueStatus == NS_OK) {
             (void) Ns_SetPut(set, k, v);
+        } else {
+            result = NS_ERROR;
         }
         if (p != NULL) {
             *p++ = '&';
