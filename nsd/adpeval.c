@@ -481,9 +481,9 @@ AdpSource(NsInterp *itPtr, int objc, Tcl_Obj *const* objv, const char *file,
         const char   *host, *port, *procs;
 
         hdrs = Ns_ConnGetQuery(interp, itPtr->conn, NULL, NULL); /* currently ignoring encoding errors */
-        host = Ns_SetIGet(hdrs, "dhost");
-        port = Ns_SetIGet(hdrs, "dport");
-        procs = Ns_SetIGet(hdrs, "dprocs");
+        host = (hdrs != NULL) ? Ns_SetIGet(hdrs, "dhost") : NULL;
+        port = (hdrs != NULL) ? Ns_SetIGet(hdrs, "dport") : NULL;
+        procs = (hdrs != NULL) ? Ns_SetIGet(hdrs, "dprocs") : NULL;
         if (NsAdpDebug(itPtr, host, port, procs) != TCL_OK) {
             (void) Ns_ConnReturnNotice(itPtr->conn, 200, "Debug Init Failed",
                                        Tcl_GetStringResult(interp));
