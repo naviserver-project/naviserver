@@ -76,10 +76,17 @@ typedef struct LogFilter {
     Ns_LogFilter      *proc;        /* User-given function for generating logs */
     Ns_FreeProc       *freeArgProc; /* User-given function to free passed arg */
     void              *arg;         /* Argument passed to proc and free */
-    int                refcnt;      /* Number of current consumers */
+    int                refcnt;      /* Number of active callbacks */
+    int                waiters;     /* Unregister callers waiting for callbacks */
+    bool               removed;     /* Skip callbacks; reclaim when no users remain */
     struct LogFilter  *nextPtr;     /* Maintains double linked list */
     struct LogFilter  *prevPtr;
 } LogFilter;
+
+typedef struct LogInvocation {
+    LogFilter            *filterPtr;
+    struct LogInvocation *prevPtr;
+} LogInvocation;
 
 /*
  * The following struct maintains per-thread cached log entries.
@@ -114,6 +121,9 @@ static void LogEntriesFree(void *arg);
  * Local functions defined in this file
  */
 
+static void LogFilterDetach(LogFilter *filterPtr) NS_GNUC_NONNULL(1);
+static void LogFilterFree(LogFilter *filterPtr) NS_GNUC_NONNULL(1);
+
 static Ns_TlsCleanup FreeCache;
 static Tcl_PanicProc Panic;
 
@@ -132,7 +142,7 @@ static int GetSeverityFromObj(Tcl_Interp *interp, Tcl_Obj *objPtr,
 
 static void  LogFlush(LogCache *cachePtr, LogFilter *listPtr, int count,
                       bool trunc, bool locked)
-    NS_GNUC_NONNULL(1) NS_GNUC_NONNULL(2);
+    NS_GNUC_NONNULL(1);
 
 static Ns_LogCallbackProc LogOpen;
 static Ns_LogCallbackProc LogClose;
@@ -155,6 +165,7 @@ static int ObjvTableLookup(const char *path, const char *param, Ns_ObjvTable *ta
  */
 
 static Ns_Tls       tls;
+static Ns_Tls       invocationTls; /* Callback stack, also during cache cleanup */
 #if !defined(NS_THREAD_LOCAL)
 static Ns_Tls       tlsEntry;
 #endif
@@ -269,7 +280,10 @@ NsInitLog(void)
     Ns_LogSeverity i;
 
     Ns_MutexSetName(&lock, "ns:log");
+    Ns_CondInit(&cond);
+
     Ns_TlsAlloc(&tls, FreeCache);
+    Ns_TlsAlloc(&invocationTls, NULL);
 #if !defined(NS_THREAD_LOCAL)
     Ns_TlsAlloc(&tlsEntry, LogEntriesFree);
 #endif
@@ -829,7 +843,7 @@ Ns_VALog(Ns_LogSeverity severity, const char *fmt, va_list apSrc)
          * Flush it out if not held or severity is "Fatal"
          */
         if (!cachePtr->hold || severity == Fatal) {
-            LogFlush(cachePtr, filters, -1, NS_TRUE, NS_FALSE);
+            LogFlush(cachePtr, NULL, -1, NS_TRUE, NS_TRUE);
         }
     }
 }
@@ -898,7 +912,7 @@ Ns_AddLogFilter(Ns_LogFilter *procPtr, void *arg, Ns_FreeProc *freeProc)
 void
 Ns_RemoveLogFilter(Ns_LogFilter *procPtr, void *const arg)
 {
-    LogFilter *filterPtr;
+    LogFilter *filterPtr, *freePtr = NULL;
 
     NS_NONNULL_ASSERT(procPtr != NULL);
     NS_NONNULL_ASSERT(arg != NULL);
@@ -912,23 +926,65 @@ Ns_RemoveLogFilter(Ns_LogFilter *procPtr, void *const arg)
         filterPtr = filterPtr->prevPtr;
     }
     if (filterPtr != NULL) {
-        while (filterPtr->refcnt > 0) {
-            Ns_CondWait(&cond, &lock);
+        /*
+         * Keep retired nodes linked until their last user leaves. This keeps
+         * the traversal links of active callbacks valid while unlocked.
+         * New traversals skip retired nodes immediately.
+         */
+        filterPtr->removed = NS_TRUE;
+        /* Never wait from a filter or its cleanup callback: callbacks on
+         * different threads may otherwise wait for one another forever. */
+        if (Ns_TlsGet(&invocationTls) == NULL) {
+            /* Keep the node alive until every waiting remover wakes. */
+            filterPtr->waiters++;
+            while (filterPtr->refcnt > 0) {
+                Ns_CondWait(&cond, &lock);
+            }
+            filterPtr->waiters--;
         }
-        if (filterPtr->prevPtr != NULL) {
-            filterPtr->prevPtr->nextPtr = filterPtr->nextPtr;
+        if (filterPtr->refcnt == 0 && filterPtr->waiters == 0) {
+            LogFilterDetach(filterPtr);
+            freePtr = filterPtr;
         }
-        if (filterPtr->nextPtr != NULL) {
-            filterPtr->nextPtr->prevPtr = filterPtr->prevPtr;
-        } else {
-            filters = filterPtr->prevPtr;
-        }
-        if (filterPtr->freeArgProc != NULL && filterPtr->arg != NULL) {
-            (*filterPtr->freeArgProc)(filterPtr->arg);
-        }
-        ns_free(filterPtr);
     }
     Ns_MutexUnlock(&lock);
+    if (freePtr != NULL) {
+        LogFilterFree(freePtr);
+    }
+}
+
+/* Called with lock held and no remaining references. */
+static void
+LogFilterDetach(LogFilter *filterPtr)
+{
+    assert(filterPtr->removed && filterPtr->refcnt == 0 && filterPtr->waiters == 0);
+
+    if (filterPtr->prevPtr != NULL) {
+        filterPtr->prevPtr->nextPtr = filterPtr->nextPtr;
+    }
+    if (filterPtr->nextPtr != NULL) {
+        filterPtr->nextPtr->prevPtr = filterPtr->prevPtr;
+    } else {
+        filters = filterPtr->prevPtr;
+    }
+    filterPtr->prevPtr = NULL;
+    filterPtr->nextPtr = NULL;
+}
+
+/* Detached and exclusively owned: never call user cleanup locked. */
+static void
+LogFilterFree(LogFilter *filterPtr)
+{
+    LogInvocation invocation;
+
+    invocation.filterPtr = filterPtr;
+    invocation.prevPtr = Ns_TlsGet(&invocationTls);
+    Ns_TlsSet(&invocationTls, &invocation);
+    if (filterPtr->freeArgProc != NULL && filterPtr->arg != NULL) {
+        (*filterPtr->freeArgProc)(filterPtr->arg);
+    }
+    Ns_TlsSet(&invocationTls, invocation.prevPtr);
+    ns_free(filterPtr);
 }
 
 
@@ -1398,7 +1454,12 @@ NsTclLogCtlObjCmd(ClientData clientData, Tcl_Interp *interp, int objc, Tcl_Obj *
             cachePtr->hold = NS_FALSE;
             NS_FALL_THROUGH; /* fall through */
         case CFlushIdx:
-            LogFlush(cachePtr, filters, -1, NS_TRUE, NS_TRUE);
+            if (objc > 2) {
+                Tcl_WrongNumArgs(interp, 2, objv, NULL);
+                result = TCL_ERROR;
+            } else {
+                LogFlush(cachePtr, NULL, -1, NS_TRUE, NS_TRUE);
+            }
             break;
 
         case CCountIdx:
@@ -1645,11 +1706,11 @@ static void
 LogFlush(LogCache *cachePtr, LogFilter *listPtr, int count, bool trunc, bool locked)
 {
     int            nentry = 0;
-    LogFilter     *cPtr;
+    LogFilter     *cPtr, *freeList = NULL;
     LogEntry      *ePtr;
 
     NS_NONNULL_ASSERT(cachePtr != NULL);
-    NS_NONNULL_ASSERT(listPtr != NULL);
+    assert(locked || listPtr != NULL);
 
     /*fprintf(stderr, "#### %s cachePtr %p locked %d count %d cachePtr->count %d hold %d\n",
       Ns_ThreadGetName(), (void*)cachePtr, locked, count, cachePtr->count, cachePtr->hold);*/
@@ -1662,42 +1723,48 @@ LogFlush(LogCache *cachePtr, LogFilter *listPtr, int count, bool trunc, bool loc
     while (ePtr != NULL && cachePtr->currentEntry != NULL) {
         const char *logString = Ns_DStringValue(&cachePtr->buffer) + ePtr->offset;
 
-        /*
-         * Since listPtr is never NULL, a repeat-unil loop is
-         * sufficient to guarantee that the initial cPtr is not NULL
-         * either.
-         */
-        cPtr = listPtr;
-        do {
-            if (cPtr->proc != NULL) {
-                Ns_ReturnCode  status;
+        /* Select the current head only while holding the registry lock. */
+        cPtr = (listPtr != NULL) ? listPtr : filters;
+        while (cPtr != NULL) {
+            LogFilter *nextPtr;
+
+            if (cPtr->proc != NULL && !cPtr->removed) {
+                Ns_ReturnCode status;
+                LogInvocation invocation;
 
                 if (locked) {
                     cPtr->refcnt++;
+                    invocation.filterPtr = cPtr;
+                    invocation.prevPtr = Ns_TlsGet(&invocationTls);
+                    Ns_TlsSet(&invocationTls, &invocation);
                     Ns_MutexUnlock(&lock);
                 }
                 status = (*cPtr->proc)(cPtr->arg, ePtr->severity,
                                        &ePtr->stamp, logString, ePtr->length);
                 if (locked) {
                     Ns_MutexLock(&lock);
+                    Ns_TlsSet(&invocationTls, invocation.prevPtr);
                     cPtr->refcnt--;
                     Ns_CondBroadcast(&cond);
                 }
+                nextPtr = cPtr->prevPtr;
+                if (locked && cPtr->removed
+                    && cPtr->refcnt == 0 && cPtr->waiters == 0) {
+                    LogFilterDetach(cPtr);
+                    cPtr->nextPtr = freeList;
+                    freeList = cPtr;
+                }
                 if (status == NS_ERROR) {
-                    /*
-                     * Callback signaled an error. Per definition we
-                     * will skip invoking other registered filters. In
-                     * such case we must assure that the current log
-                     * entry eventually gets written into some log
-                     * sink, so we use the default logfile sink.
-                     */
+                    /* Ensure an entry rejected by a filter reaches a sink. */
                     (void) LogToFile(INT2PTR(STDERR_FILENO), ePtr->severity,
                                      &ePtr->stamp, logString, ePtr->length);
                     break;
                 }
+            } else {
+                nextPtr = cPtr->prevPtr;
             }
-            cPtr = cPtr->prevPtr;
-        } while (cPtr != NULL);
+            cPtr = nextPtr;
+        }
 
         nentry++;
         if ((count > 0 && nentry >= count) || ePtr == cachePtr->currentEntry) {
@@ -1737,6 +1804,14 @@ LogFlush(LogCache *cachePtr, LogFilter *listPtr, int count, bool trunc, bool loc
 
     if (locked) {
         Ns_MutexUnlock(&lock);
+    }
+
+    /* No traversal pointer or cache entry is live across user cleanup. */
+    while (freeList != NULL) {
+        LogFilter *freePtr = freeList;
+
+        freeList = freePtr->nextPtr;
+        LogFilterFree(freePtr);
     }
 }
 
@@ -2180,7 +2255,7 @@ FreeCache(void *arg)
 
         cachePtr->finalizing = NS_TRUE;
 
-        LogFlush(cachePtr, filters, -1, NS_TRUE, NS_TRUE);
+        LogFlush(cachePtr, NULL, -1, NS_TRUE, NS_TRUE);
 
         Ns_DStringFree(&cachePtr->buffer);
         ns_free(cachePtr);
