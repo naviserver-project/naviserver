@@ -64,7 +64,7 @@ typedef struct Sess {
 static Ns_SockProc AcceptProc;
 static TCL_OBJCMDPROC_T ExitObjCmd;
 static bool Login(const Sess *sessPtr, Tcl_DString *unameDSPtr);
-static bool GetLine(NS_SOCKET sock, const char *prompt, Tcl_DString *dsPtr, bool echo)
+static bool GetLine(NS_SOCKET sock, const char *prompt, Tcl_DString *dsPtr, bool echo, Tcl_DString *pendingPtr)
     NS_GNUC_NONNULL(2,3);
 static void LoadUsers(Mod *localModPtr, const char *server, const char *module)
     NS_GNUC_NONNULL(1,3);
@@ -590,7 +590,7 @@ static void
 EvalThread(void *arg)
 {
     Tcl_Interp *interp = NULL;
-    Tcl_DString ds, unameDS;
+    Tcl_DString ds, unameDS, pending;
     char        ipString[NS_IPADDR_SIZE];
     int         ncmd, stop;
     Sess       *sessPtr = arg;
@@ -603,6 +603,7 @@ EvalThread(void *arg)
 
     Tcl_DStringInit(&ds);
     Tcl_DStringInit(&unameDS);
+    Tcl_DStringInit(&pending);
     Ns_DStringPrintf(&ds, "-nscp:%d-", sessPtr->id);
     Ns_ThreadSetName("%s", ds.string);
     Tcl_DStringSetLength(&ds, 0);
@@ -647,7 +648,7 @@ EvalThread(void *arg)
 retry:
         snprintf(buf, sizeof(buf), "%s:nscp %d> ", server, ncmd);
         for (;;) {
-            if (!GetLine(sessPtr->sock, buf, &ds, NS_TRUE)) {
+            if (!GetLine(sessPtr->sock, buf, &ds, NS_TRUE, &pending)) {
                 goto done;
             }
             if (Tcl_CommandComplete(ds.string) != 0) {
@@ -687,6 +688,7 @@ retry:
 done:
     Tcl_DStringFree(&ds);
     Tcl_DStringFree(&unameDS);
+    Tcl_DStringFree(&pending);
     if (interp != NULL) {
         Ns_TclDeAllocateInterp(interp);
     }
@@ -703,7 +705,8 @@ done:
  * GetLine --
  *
  *      Prompt for a line of input from the remote.  \r\n sequences
- *      are translated to \n.
+ *      are translated to \n. When pendingPtr is supplied, return one
+ *      physical line and retain any following input for the next call.
  *
  * Results:
  *      NS_TRUE if line received, NS_FALSE if remote dropped.
@@ -715,7 +718,7 @@ done:
  */
 
 static bool
-GetLine(NS_SOCKET sock, const char *prompt, Tcl_DString *dsPtr, bool echo)
+GetLine(NS_SOCKET sock, const char *prompt, Tcl_DString *dsPtr, bool echo, Tcl_DString *pendingPtr)
 {
     char    buf[2048];
     int     retry = 0;
@@ -741,7 +744,16 @@ GetLine(NS_SOCKET sock, const char *prompt, Tcl_DString *dsPtr, bool echo)
     }
 
     do {
-        n = ns_recv(sock, buf, sizeof(buf), 0);
+        if (pendingPtr != NULL && pendingPtr->length > 0) {
+            n = (ssize_t)((size_t)pendingPtr->length < sizeof(buf)
+                          ? (size_t)pendingPtr->length : sizeof(buf));
+            memcpy(buf, pendingPtr->string, (size_t)n);
+            memmove(pendingPtr->string, pendingPtr->string + n,
+                    (size_t)pendingPtr->length - (size_t)n);
+            Tcl_DStringSetLength(pendingPtr, pendingPtr->length - (TCL_SIZE_T)n);
+        } else {
+            n = ns_recv(sock, buf, sizeof(buf), 0);
+        }
         if (n <= 0) {
             result = NS_FALSE;
             goto bail;
@@ -778,6 +790,28 @@ GetLine(NS_SOCKET sock, const char *prompt, Tcl_DString *dsPtr, bool echo)
                        "unsupported telnet IAC code received from client");
                 result = NS_FALSE;
                 goto bail;
+            }
+        }
+
+        /*
+         * Return one physical line at a time. The evaluator combines lines
+         * until Tcl_CommandComplete(), so pasted commands get individual
+         * results without splitting backslash continuations or braced values.
+         */
+        if (pendingPtr != NULL) {
+            const char *newline = memchr(buf, '\n', (size_t)n);
+
+            if (newline != NULL) {
+                ssize_t     consumed = (ssize_t)(newline - buf) + 1;
+                Tcl_DString tail;
+
+                Tcl_DStringInit(&tail);
+                Tcl_DStringAppend(&tail, buf + consumed, (TCL_SIZE_T)(n - consumed));
+                Tcl_DStringAppend(&tail, pendingPtr->string, pendingPtr->length);
+                Tcl_DStringSetLength(pendingPtr, 0);
+                Tcl_DStringAppend(pendingPtr, tail.string, tail.length);
+                Tcl_DStringFree(&tail);
+                n = consumed;
             }
         }
 
@@ -846,8 +880,8 @@ Login(const Sess *sessPtr, Tcl_DString *unameDSPtr)
 
     Tcl_DStringInit(&uds);
     Tcl_DStringInit(&pds);
-    if (GetLine(sessPtr->sock, "login: ", &uds, NS_TRUE)
-        && GetLine(sessPtr->sock, "Password: ", &pds, sessPtr->modPtr->echo)
+    if (GetLine(sessPtr->sock, "login: ", &uds, NS_TRUE, NULL)
+        && GetLine(sessPtr->sock, "Password: ", &pds, sessPtr->modPtr->echo, NULL)
         ) {
         const char *pass;
         bool        nscpUserLookup = NS_FALSE;

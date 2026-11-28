@@ -118,6 +118,34 @@ foreach {number description chunks expected} [list \
         if {$sock ne "" && [ns_connchan exists $sock]} {ns_connchan close $sock}
     } -result 1
 }
+foreach {number description script expected} [list \
+    3.6 {pasted commands have separate results and prompts} \
+        "set x 1\r\nset y \$x\r\nset y\r\n" \
+        "1\r\ntest:nscp 2> 1\r\ntest:nscp 3> 1\r\ntest:nscp 4> " \
+    3.7 {pasted continuation followed by another command} \
+        "list first \\\r\n second\r\nset x done\r\n" \
+        "test:nscp 1>>> first second\r\ntest:nscp 2> done\r\ntest:nscp 3> " \
+    3.8 {pasted commands continue after an error} \
+        "error failed\nset x done\n" \
+        "failed\r\ntest:nscp 2> done\r\ntest:nscp 3> "] {
+    test nscp-$number $description -constraints nscpLoaded -setup {
+        set sock ""
+        set sock [nscpOpenTestConnection]
+        nscpReadUntil $sock "login: "
+        nscpWrite $sock "\r\n"
+        nscpReadUntil $sock "Password: "
+        nscpWrite $sock "\r\n"
+        nscpReadUntil $sock "test:nscp 1> "
+    } -body {
+        nscpWrite $sock $script
+        set suffix [string range $expected [string last "test:nscp " $expected] end]
+        set response [nscpReadUntil $sock $suffix]
+        set response
+    } -cleanup {
+        if {$sock ne "" && [ns_connchan exists $sock]} {ns_connchan close $sock}
+    } -result $expected
+}
+
 # Exercise the loopback opt-in separately from password authentication. The
 # guarded provider rejects normal authentication while these tests run, so an
 # empty crypt salt cannot accidentally make a broken loopback check pass.
