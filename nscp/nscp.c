@@ -866,7 +866,7 @@ GetLine(NS_SOCKET sock, const char *prompt, Tcl_DString *dsPtr, bool echo, Input
         case INPUT_SUBNEG_IAC:
             inputPtr->state = c == TN_SE ? INPUT_DATA : INPUT_SUBNEG;
             continue;
-        default:
+        case INPUT_DATA:
             if (c == TN_IAC) {
                 inputPtr->state = INPUT_IAC;
                 continue;

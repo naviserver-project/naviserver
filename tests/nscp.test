@@ -104,6 +104,8 @@ foreach {number description chunks expected} [list \
         nscpReadUntil $sock "Password: "
         nscpWrite $sock "\r\n"
         nscpReadUntil $sock "test:nscp 1> "
+        # Accept the server's initial WILL ECHO / WILL SGA offers.
+        nscpWrite $sock [binary format H* fffd01fffd03]
     } -body {
         foreach chunk $chunks {
             nscpWrite $sock $chunk
@@ -121,13 +123,31 @@ foreach {number description chunks expected} [list \
 foreach {number description script expected} [list \
     3.6 {pasted commands have separate results and prompts} \
         "set x 1\r\nset y \$x\r\nset y\r\n" \
-        "1\r\ntest:nscp 2> 1\r\ntest:nscp 3> 1\r\ntest:nscp 4> " \
+        "set x 1\r\n1\r\ntest:nscp 2> set y \$x\r\n1\r\ntest:nscp 3> set y\r\n1\r\ntest:nscp 4> " \
     3.7 {pasted continuation followed by another command} \
         "list first \\\r\n second\r\nset x done\r\n" \
-        "test:nscp 1>>> first second\r\ntest:nscp 2> done\r\ntest:nscp 3> " \
+        "list first \\\r\ntest:nscp 1>>>  second\r\nfirst second\r\ntest:nscp 2> set x done\r\ndone\r\ntest:nscp 3> " \
+    3.9 {buffered command echo includes a tail from another socket read} \
+        "set x 1\r\nset y " \
+        "set x 1\r\n1\r\ntest:nscp 2> set y \$x\r\n1\r\ntest:nscp 3> " \
+    3.10 {backspace and Delete edit the command} \
+        "set x 12\b3\1774\r\n" \
+        "set x 12\b \b3\b \b4\r\n14\r\ntest:nscp 2> " \
+    3.11 {Ctrl-W erases the preceding word} \
+        "set x wrong\027right\r\n" \
+        "set x wrong[string repeat "\b \b" 5]right\r\nright\r\ntest:nscp 2> " \
+    3.12 {Ctrl-U erases the physical line} \
+        "bad\025set x ok\r\n" \
+        "bad[string repeat "\b \b" 3]set x ok\r\nok\r\ntest:nscp 2> " \
+    3.13 {Ctrl-C cancels the entire incomplete command} \
+        "list \{first\r\nsecond\003set x ok\r\n" \
+        "list \{first\r\ntest:nscp 1>>> second^C\r\ntest:nscp 1> set x ok\r\nok\r\ntest:nscp 2> " \
+    3.14 {Telnet CR NUL terminates each line exactly once} \
+        "set x 1\r\000set y 2\r\000" \
+        "set x 1\r\n1\r\ntest:nscp 2> set y 2\r\n2\r\ntest:nscp 3> " \
     3.8 {pasted commands continue after an error} \
         "error failed\nset x done\n" \
-        "failed\r\ntest:nscp 2> done\r\ntest:nscp 3> "] {
+        "error failed\r\nfailed\r\ntest:nscp 2> set x done\r\ndone\r\ntest:nscp 3> "] {
     test nscp-$number $description -constraints nscpLoaded -setup {
         set sock ""
         set sock [nscpOpenTestConnection]
@@ -136,8 +156,15 @@ foreach {number description script expected} [list \
         nscpReadUntil $sock "Password: "
         nscpWrite $sock "\r\n"
         nscpReadUntil $sock "test:nscp 1> "
+        # Accept the server's initial WILL ECHO / WILL SGA offers.
+        nscpWrite $sock [binary format H* fffd01fffd03]
     } -body {
         nscpWrite $sock $script
+        if {$number eq "3.9"} {
+            after 50
+            nscpWrite $sock "\$x\r\n"
+        }
+        after 50
         set suffix [string range $expected [string last "test:nscp " $expected] end]
         set response [nscpReadUntil $sock $suffix]
         set response
@@ -145,6 +172,77 @@ foreach {number description script expected} [list \
         if {$sock ne "" && [ns_connchan exists $sock]} {ns_connchan close $sock}
     } -result $expected
 }
+
+# Exercise the wire protocol independently of TCP packet boundaries. These
+# connections start without accepting ECHO, as a raw socket client would.
+foreach {number description chunks expected} [list \
+    6.0 {raw clients do not receive command echo} \
+        [list "set x 1\r\nset y 2\r\n"] \
+        "1\r\ntest:nscp 2> 2\r\ntest:nscp 3> " \
+    6.1 {split Telnet acknowledgements preserve following command bytes} \
+        [list [binary format H* ff] [binary format H* fd] \
+              "[binary format H* 01fffd03]set x 1\r\n"] \
+        "set x 1\r\n1\r\ntest:nscp 2> " \
+    6.2 {unsupported options are refused without losing adjacent input} \
+        [list "[binary format H* fffd01fffd03]set x " \
+              "[binary format H* fffb18]ok\r\n"] \
+        "set x [binary format H* fffe18]ok\r\nok\r\ntest:nscp 2> " \
+    6.3 {split subnegotiations cannot become Tcl commands} \
+        [list "[binary format H* fffd01fffd03]set x " \
+              [binary format H* fffa18007365742078204241440aff] \
+              "[binary format H* f0]ok\r\n"] \
+        "set x ok\r\nok\r\ntest:nscp 2> " \
+    6.4 {Telnet erase-character and erase-line edit input} \
+        [list "[binary format H* fffd01fffd03]bad[binary format H* fff8]set x 12[binary format H* fff7]3\r\n"] \
+        "bad[string repeat "\b \b" 3]set x 12\b \b3\r\n13\r\ntest:nscp 2> " \
+    6.5 {clients can refuse server echo without disconnecting} \
+        [list "[binary format H* fffe01fffe03]set x 1\r\n"] \
+        "1\r\ntest:nscp 2> " \
+    6.6 {backspace cannot erase the previous continuation line} \
+        [list "[binary format H* fffd01fffd03]list first \\\r\n\bsecond\r\n"] \
+        "list first \\\r\ntest:nscp 1>>> second\r\nfirst second\r\ntest:nscp 2> " \
+    6.7 {tabs echo at tab stops and erase correctly} \
+        [list "[binary format H* fffd01fffd03]set x\t\177 ok\r\n"] \
+        "set x[string repeat { } 6][string repeat "\b \b" 6] ok\r\nok\r\ntest:nscp 2> "] {
+    test nscp-$number $description -constraints nscpLoaded -setup {
+        set sock ""
+        set sock [nscpOpenTestConnection]
+        set greeting [nscpReadUntil $sock "login: "]
+        if {[string range $greeting 0 5] ne [binary format H* fffb01fffb03]} {
+            error "server did not offer Telnet ECHO and SGA: [list $greeting]"
+        }
+        nscpWrite $sock "\r\n"
+        nscpReadUntil $sock "Password: "
+        nscpWrite $sock "\r\n"
+        nscpReadUntil $sock "test:nscp 1> "
+    } -body {
+        foreach chunk $chunks {
+            nscpWrite $sock $chunk
+            after 50
+        }
+        set suffix [string range $expected [string last "test:nscp " $expected] end]
+        nscpReadUntil $sock $suffix
+    } -cleanup {
+        if {$sock ne "" && [ns_connchan exists $sock]} {ns_connchan close $sock}
+    } -result $expected
+}
+
+testConstraint nscpHiddenPassword [expr {![ns_config -bool ns/server/test/module/nscp echopasswd false]}]
+test nscp-6.8 {negotiated echo never exposes a hidden password} \
+    -constraints {nscpLoaded nscpHiddenPassword} -setup {
+        set sock ""
+        set sock [nscpOpenTestConnection]
+        nscpReadUntil $sock "login: "
+        nscpWrite $sock "[binary format H* fffd01fffd03]\r\n"
+        nscpReadUntil $sock "Password: "
+    } -body {
+        nscpWrite $sock "hidden-test-password\b\025another-hidden-password\r\n"
+        set response [nscpReadUntil $sock "test:nscp 1> "]
+        expr {[string first "hidden" $response] == -1
+              && [string first "\b" $response] == -1}
+    } -cleanup {
+        if {$sock ne "" && [ns_connchan exists $sock]} {ns_connchan close $sock}
+    } -result 1
 
 # Exercise the loopback opt-in separately from password authentication. The
 # guarded provider rejects normal authentication while these tests run, so an
