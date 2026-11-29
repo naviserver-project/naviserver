@@ -36,6 +36,8 @@ typedef struct CountResult {
 
 typedef struct Publication {
     Ns_AtomicUint32 ready;
+    Ns_AtomicUint64 ready64;
+    bool wide;
     uint32_t value;
     uint32_t inverse;
     time_t deadline;
@@ -105,13 +107,19 @@ WaitFor(Publication *data, uint32_t expected)
     unsigned int spins = 0u;
 
     for (;;) {
-        uint32_t value = Ns_AtomicUint32LoadAcquire(&data->ready);
+        uint32_t value = data->wide
+            ? (uint32_t)Ns_AtomicUint64LoadAcquire(&data->ready64)
+            : Ns_AtomicUint32LoadAcquire(&data->ready);
 
         if (value == expected) {return true;}
         if (value == 2u) {return false;}
         if ((++spins % 256u) == 0u) {
             if (time(NULL) > data->deadline) {
-                Ns_AtomicUint32StoreRelease(&data->ready, 2u);
+                if (data->wide) {
+                    Ns_AtomicUint64StoreRelease(&data->ready64, 2u);
+                } else {
+                    Ns_AtomicUint32StoreRelease(&data->ready, 2u);
+                }
                 return false;
             }
             Ns_ThreadYield();
@@ -146,7 +154,9 @@ PublishWorker(void *arg)
         if (!WaitFor(data, 0u)) {data->producerFailed = true; return;}
         data->value = i;
         data->inverse = ~i;
-        if ((i & 1u) == 0u) {
+        if (data->wide) {
+            Ns_AtomicUint64StoreRelease(&data->ready64, 1u);
+        } else if ((i & 1u) == 0u) {
             Ns_AtomicUint32StoreRelease(&data->ready, 1u);
         } else {
             (void)Ns_AtomicUint32FetchOrRelease(&data->ready, 1u);
@@ -163,7 +173,9 @@ ConsumeWorker(void *arg)
     for (i = 1u; i <= PUBLICATIONS; ++i) {
         if (!WaitFor(data, 1u)) {data->consumerFailed = true; return;}
         if (data->value != i || data->inverse != ~i) {data->consumerFailed = true;}
-        if ((i & 1u) == 0u) {
+        if (data->wide) {
+            Ns_AtomicUint64StoreRelease(&data->ready64, 0u);
+        } else if ((i & 1u) == 0u) {
             Ns_AtomicUint32StoreRelease(&data->ready, 0u);
         } else {
             (void)Ns_AtomicUint32FetchAndRelease(&data->ready, ~UINT32_C(1));
@@ -221,6 +233,8 @@ main(int argc, char **argv)
     CHECK(value64.lock != NULL);
     CHECK(strcmp(Ns_MutexGetName(&value64.lock), "atomic64") == 0);
 #endif
+    Ns_AtomicUint64StoreRelease(&value64, UINT64_C(1) << 48);
+    CHECK(Ns_AtomicUint64LoadAcquire(&value64) == (UINT64_C(1) << 48));
     Ns_AtomicUint64Destroy(&value64);
     Ns_AtomicUint64Init(&value64, UINT64_C(1) << 40);
     CHECK(Ns_AtomicUint64LoadRelaxed(&value64) == (UINT64_C(1) << 40));
@@ -249,16 +263,23 @@ main(int argc, char **argv)
     Ns_AtomicUint32Destroy(&counters.remaining);
     Ns_AtomicUint64Destroy(&counters.count64);
 
-    Ns_AtomicUint32Init(&publication.ready, 0u);
-    publication.deadline = time(NULL) + 20;
-    Ns_ThreadCreate(PublishWorker, &publication, 0, &producer);
-    Ns_ThreadCreate(ConsumeWorker, &publication, 0, &consumer);
-    Ns_ThreadJoin(&producer, NULL);
-    Ns_ThreadJoin(&consumer, NULL);
-    CHECK(!publication.producerFailed && !publication.consumerFailed);
-    CHECK(Ns_AtomicUint32LoadAcquire(&publication.ready) == 0u);
-    CHECK(publication.value == PUBLICATIONS);
-    Ns_AtomicUint32Destroy(&publication.ready);
+    for (unsigned int wide = 0u; wide < 2u; wide++) {
+        memset(&publication, 0, sizeof(publication));
+        publication.wide = wide != 0u;
+        Ns_AtomicUint32Init(&publication.ready, 0u);
+        Ns_AtomicUint64Init(&publication.ready64, 0u);
+        publication.deadline = time(NULL) + 20;
+        Ns_ThreadCreate(PublishWorker, &publication, 0, &producer);
+        Ns_ThreadCreate(ConsumeWorker, &publication, 0, &consumer);
+        Ns_ThreadJoin(&producer, NULL);
+        Ns_ThreadJoin(&consumer, NULL);
+        CHECK(!publication.producerFailed && !publication.consumerFailed);
+        CHECK((wide != 0u ? Ns_AtomicUint64LoadAcquire(&publication.ready64)
+                         : Ns_AtomicUint32LoadAcquire(&publication.ready)) == 0u);
+        CHECK(publication.value == PUBLICATIONS);
+        Ns_AtomicUint32Destroy(&publication.ready);
+        Ns_AtomicUint64Destroy(&publication.ready64);
+    }
 
     printf("PASS: %u atomic checks (%s)\n", checks,
 #ifdef NS_ATOMIC_MUTEX_FALLBACK

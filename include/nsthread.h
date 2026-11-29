@@ -1486,6 +1486,8 @@ NS_EXTERN void     Ns_AtomicUint64Init(Ns_AtomicUint64 *atomicPtr, uint64_t valu
 NS_EXTERN void     Ns_AtomicUint64Destroy(Ns_AtomicUint64 *atomicPtr) NS_GNUC_NONNULL(1);
 NS_EXTERN uint64_t Ns_AtomicUint64FetchAddRelaxed(Ns_AtomicUint64 *atomicPtr, uint64_t value) NS_GNUC_NONNULL(1);
 NS_EXTERN uint64_t Ns_AtomicUint64LoadRelaxed(Ns_AtomicUint64 *atomicPtr) NS_GNUC_NONNULL(1);
+NS_EXTERN uint64_t Ns_AtomicUint64LoadAcquire(Ns_AtomicUint64 *atomicPtr) NS_GNUC_NONNULL(1);
+NS_EXTERN void     Ns_AtomicUint64StoreRelease(Ns_AtomicUint64 *atomicPtr, uint64_t value) NS_GNUC_NONNULL(1);
 
 /*
  * mutex.c:

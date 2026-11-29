@@ -421,7 +421,12 @@ Ns_RollFileCondFmt(Ns_LogCallbackProc openProc, Ns_LogCallbackProc closeProc,
      * We assume, we are already logging to some file.
      */
 
-    NsAsyncWriterQueueDisable(NS_FALSE);
+    if (NsAsyncWriterQueueDisable(NS_FALSE) != NS_OK) {
+        ns_free(job->filename);
+        ns_free(job);
+        Tcl_DStringFree(&errorMsg);
+        return NS_ERROR;
+    }
     Ns_GetTime(&drained);
 
     /*

@@ -1602,7 +1602,7 @@ NS_EXTERN Ns_ReturnCode
 NsAsyncWrite(int fd, const char *buffer, size_t nbyte)
     NS_GNUC_NONNULL(2);
 
-NS_EXTERN void
+NS_EXTERN Ns_ReturnCode
 NsAsyncWriterQueueDisable(bool shutdown);
 
 NS_EXTERN void

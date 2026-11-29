@@ -156,6 +156,9 @@ ns_section ns/parameters {
     #------------------------------------------------------------------
 
     #ns_param    asynclogwriter     false    ;# default: true; offload log-file writes to the asynchronous writer
+    #ns_param    asynclogwriterbatchsize     64kB  ;# default: 0 (disabled); maximum staging buffer
+    #ns_param    asynclogwriterflushinterval 10ms  ;# default: 10ms; maximum collection time per batch
+
     #ns_param    mutexlocktrace     true     ;# default: false; report mutex waits above 100ms to stderr
 
     #------------------------------------------------------------------

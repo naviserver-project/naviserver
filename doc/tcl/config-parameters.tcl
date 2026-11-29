@@ -616,6 +616,16 @@ set ::ns_configdoc::data {
                 default true
                 desc {Write error.log and access.log asynchronously using writer threads.}
             }
+            asynclogwriterbatchsize {
+                type size
+                default 0
+                desc {Maximum asynchronous log writer staging buffer (0 disables batching; maximum 16MB). After each collection window, consecutive records for the same descriptor are combined up to this size; larger records bypass staging. The byte limit caps each write and does not end the collection window early. Requires asynclogwriter. Applies to all asynchronous log destinations.}
+            }
+            asynclogwriterflushinterval {
+                type time
+                default 10ms
+                desc {Collection window from the first queue wakeup (1ms..60s); later arrivals do not extend it. The consumer detaches once per window, writes size-limited batches, and flushes the final partial batch. Rotation and shutdown bypass collection and drain before acknowledging completion. A drain timeout fails rotation or close without closing the descriptor. Does not bound queueing or disk I/O time and does not imply fsync. Staged records may be lost on abnormal exit. Independent of nslog maxbuffer: records buffered by nslog have not reached this timer.}
+            }
             autosni {
                 type boolean
                 default true

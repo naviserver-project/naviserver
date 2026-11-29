@@ -229,9 +229,30 @@ typedef struct WriterSock {
  * Async writer definitions
  */
 
+/* Descriptor numbers and completion state have process lifetime, like the
+ * writer. Reuse of a closed fd continues its sequence instead of invalidating
+ * state observed by an already waiting producer.
+ */
+typedef struct AsyncWriterFd {
+    struct AsyncWriterFd *nextPtr;
+    int                   fd;
+    uint64_t              submitted;  /* Protected by the queue mutex. */
+    char                  separation[128]; /* Separate producer/consumer counters. */
+    Ns_AtomicUint64       completed;  /* Published by the single consumer. */
+} AsyncWriterFd;
+
 typedef struct AsyncWriter {
     Ns_Mutex      lock;        /* Lock around writer queues */
     SpoolerQueue *firstPtr;    /* List of writer threads */
+    size_t        batchsize;   /* Zero disables batching. */
+    Ns_Time       flushinterval;
+    AsyncWriterFd *fds[64];    /* Queue-mutex protected descriptor registry. */
+    AsyncWriterFd *cachedFdPtr;
+    AsyncWriterFd *batchFdPtr; /* Consumer-only completion of a staged batch. */
+    uint64_t       batchSequence;
+    bool          drained;     /* Drain acknowledgement, protected by queue lock. */
+    size_t        pauses;      /* Temporary drain owners, protected by queue lock. */
+    Ns_AtomicUint32 drainRequested; /* Consumer control; no producer bookkeeping. */
 
     struct {
         size_t queued;         /* Async write jobs queued but not yet active. */
@@ -246,6 +267,8 @@ typedef struct AsyncWriteData {
     struct AsyncWriteData *nextPtr;
     char                  *data;
     int                    fd;
+    AsyncWriterFd         *fdPtr;
+    uint64_t               sequence;
     Tcl_WideInt            nsent;
     size_t                 size;
     size_t                 bufsize;
@@ -413,9 +436,14 @@ static Ns_ReturnCode AsyncWriteSynchronous(int fd, const char *buffer, size_t nb
     NS_GNUC_NONNULL(2);
 static void AsyncWriterRelease(AsyncWriteData *wdPtr)
     NS_GNUC_NONNULL(1);
-static void AsyncWriterDrainList(AsyncWriteData **listPtr, size_t *counterPtr, SpoolerQueue *queuePtr,
-                                 bool activeList, const char *msg)
-    NS_GNUC_NONNULL(1,2,3,5);
+static AsyncWriterFd *AsyncWriterFdGet(AsyncWriter *writerPtr, int fd, bool create)
+    NS_GNUC_NONNULL(1);
+static void AsyncWriterBatchFlush(AsyncWriter *writerPtr, SpoolerQueue *queuePtr,
+                                  int fd, const char *buffer, size_t *lengthPtr,
+                                  size_t *jobsPtr)
+    NS_GNUC_NONNULL(1,2,4,5,6);
+static void AsyncWriterBatchThread(SpoolerQueue *queuePtr, AsyncWriter *writerPtr)
+    NS_GNUC_NONNULL(1,2);
 static AsyncWriter *AsyncWriterGet(void);
 static bool AsyncWriterInit(void);
 
@@ -11543,6 +11571,14 @@ NsAsyncWriterQueueEnable(void)
                 Ns_CondInit(&queuePtr->cond);
 
                 writerPtr->firstPtr = queuePtr;
+                writerPtr->drained = NS_TRUE;
+                Ns_AtomicUint32Init(&writerPtr->drainRequested, 0u);
+                writerPtr->batchsize = (size_t)Ns_ConfigMemUnitRange(
+                    NS_GLOBAL_CONFIG_PARAMETERS, "asynclogwriterbatchsize",
+                    "0", 0, 0, 16 * 1024 * 1024);
+                Ns_ConfigTimeUnitRange(NS_GLOBAL_CONFIG_PARAMETERS,
+                    "asynclogwriterflushinterval", "10ms",
+                    0, 1000, 60, 0, &writerPtr->flushinterval);
 
                 /*
                  * Create the trigger pipe before accepting submissions.
@@ -11579,7 +11615,10 @@ NsAsyncWriterQueueEnable(void)
         /*
          * Prevent re-enable during shutdown.
          */
-        if (!queuePtr->shutdown) {
+        if (writerPtr->pauses > 0u) {
+            writerPtr->pauses--;
+        }
+        if (writerPtr->pauses == 0u && writerPtr->drained && !queuePtr->shutdown) {
             queuePtr->stopped = NS_FALSE;
         }
         Ns_MutexUnlock(&queuePtr->lock);
@@ -11591,9 +11630,11 @@ NsAsyncWriterQueueEnable(void)
  *
  * NsAsyncWriterQueueDisable --
  *
- *      Stop accepting asynchronous write requests and request the writer
- *      thread to drain its queue. Wait up to the configured shutdown timeout
- *      for notification that draining has completed.
+ *      Stop accepting asynchronous write requests and wait up to the configured
+ *      shutdown timeout for the consumer's drain acknowledgement. Temporary
+ *      pauses are reference counted; each successful pause must be balanced by
+ *      Enable(). Failure owns no pause and the caller must not close/reuse fd.
+ *      Never hold a destination's producer mutex while waiting here.
  *
  *      When shutdown is NS_FALSE, the writer is disabled temporarily and
  *      may subsequently be re-enabled by NsAsyncWriterQueueEnable(). When
@@ -11614,7 +11655,8 @@ NsAsyncWriterQueueEnable(void)
  *      synchronous fallback; delayed wake operations remain harmless.
  *
  * Results:
- *      None.
+ *      NS_OK after a drain acknowledgement, NS_ERROR on timeout. A failed
+ *      temporary pause owns no reference; do not call Enable() for it.
  *
  * Side effects:
  *      Stops asynchronous queue admission, drains queued writes, and may
@@ -11623,52 +11665,56 @@ NsAsyncWriterQueueEnable(void)
  *
  *----------------------------------------------------------------------
  */
-void
+Ns_ReturnCode
 NsAsyncWriterQueueDisable(bool shutdown)
 {
-    AsyncWriter *writerPtr = AsyncWriterGet();
+    AsyncWriter  *writerPtr = AsyncWriterGet();
+    Ns_ReturnCode status = NS_OK;
 
     if (writerPtr != NULL) {
         SpoolerQueue *queuePtr = writerPtr->firstPtr;
         Ns_Time       timeout;
-
-        assert(queuePtr != NULL);
+        bool          trigger = NS_FALSE;
 
         Ns_GetTime(&timeout);
         Ns_IncrTime(&timeout, nsconf.shutdowntimeout.sec, nsconf.shutdowntimeout.usec);
-
         Ns_MutexLock(&queuePtr->lock);
 
-        /*
-         * A shutdown is permanent. The worker has either already exited or
-         * is in the process of exiting.
-         */
-        if (queuePtr->shutdown) {
-            Ns_MutexUnlock(&queuePtr->lock);
-            return;
+        if (!shutdown) {
+            writerPtr->pauses++;
         }
-
-        queuePtr->stopped = NS_TRUE;
-        queuePtr->shutdown = shutdown;
-
-        /*
-         * Trigger the writer thread to drain the queue and, for a permanent
-         * shutdown, exit.
+        if (!queuePtr->stopped) {
+            writerPtr->drained = NS_FALSE;
+            queuePtr->stopped = NS_TRUE;
+            trigger = NS_TRUE;
+        }
+        if (shutdown && !queuePtr->shutdown) {
+            queuePtr->shutdown = NS_TRUE;
+            trigger = NS_TRUE;
+        }
+        if (trigger) {
+            Ns_AtomicUint32StoreRelease(&writerPtr->drainRequested, 1u);
+            SockTrigger(queuePtr->pipe[1]);
+        }
+        /* Joining an existing shutdown must wait for its acknowledgement too.
+         * A failed temporary pause owns no reference and MUST NOT close fd.
          */
-        SockTrigger(queuePtr->pipe[1]);
-        (void)Ns_CondTimedWait(&queuePtr->cond, &queuePtr->lock,
-                               &timeout);
-
+        while (!writerPtr->drained) {
+            if (Ns_CondTimedWait(&queuePtr->cond, &queuePtr->lock,
+                                 &timeout) == NS_TIMEOUT && !writerPtr->drained) {
+                status = NS_ERROR;
+                if (!shutdown) {
+                    writerPtr->pauses--;
+                }
+                break;
+            }
+        }
         Ns_MutexUnlock(&queuePtr->lock);
-
-        /*
-         * Do not free writerPtr or queuePtr here. Producers may already
-         * have observed the global pointer, and the writer thread continues
-         * to access its context briefly after signaling that the queue was
-         * drained. Late writes see the stopped queue and use the synchronous
-         * fallback. The process reclaims this process-lifetime state.
-         */
     }
+    if (status != NS_OK) {
+        errno = ETIMEDOUT;
+    }
+    return status;
 }
 
 /*
@@ -11696,39 +11742,30 @@ NsAsyncWriterQueueDisable(bool shutdown)
 static Ns_ReturnCode
 AsyncWriteSynchronous(int fd, const char *buffer, size_t nbyte)
 {
-    Ns_ReturnCode status = NS_OK;
-    ssize_t       written;
+    int retries = 100;
 
-    written = ns_write(fd, buffer, nbyte);
-    if (unlikely(written != (ssize_t)nbyte)) {
-        int retries = 100;
+    while (nbyte > 0u) {
+        ssize_t written = ns_write(fd, buffer, nbyte);
 
-        /*
-         * Don't go into an infinite loop when multiple subsequent disk
-         * write operations return 0 (maybe disk full).
-         */
-        status = NS_ERROR;
-        do {
-            if (written < 0) {
-                ns_fprintf(stderr, "error during async write (fd %d): %s\n",
-                           fd, strerror(errno));
-                break;
+        if (unlikely(written < 0)) {
+            if (errno == EINTR && retries-- > 0) {
+                continue;
             }
-            /*
-             * All partial writes (written >= 0)
-             */
-            WriteWarningRaw("partial write", fd, nbyte, written);
+            ns_fprintf(stderr, "error during async write (fd %d): %s\n",
+                       fd, strerror(errno));
+            return NS_ERROR;
+        }
+        if (written == 0) {
+            if (retries-- <= 0) {
+                WriteWarningRaw("no progress", fd, nbyte, written);
+                return NS_ERROR;
+            }
+        } else {
             nbyte -= (size_t)written;
             buffer += written;
-            written = ns_write(fd, buffer, nbyte);
-            if (written == (ssize_t)nbyte) {
-                status = NS_OK;
-                break;
-            }
-        } while (retries-- > 0);
+        }
     }
-
-    return status;
+    return NS_OK;
 }
 
 /*
@@ -11783,7 +11820,10 @@ NsAsyncWritePrepare(const char *buffer, size_t nbyte)
  *
  *      Testing the stopped state and inserting the request are performed
  *      atomically under the queue lock. When the asynchronous writer is
- *      unavailable or stopped, the write is performed synchronously.
+ *      unavailable or stopped, the write is performed synchronously. A stopped
+ *      writer must first complete older writes to the same descriptor; this exceptional
+ *      fallback wait is bounded by the configured shutdown timeout. Timeout
+ *      consumes the request and returns NS_ERROR without writing it.
  *
  *      Ownership of preparedPtr is consumed on every return path. On a
  *      successful enqueue, ownership passes to the writer. Otherwise, the
@@ -11792,7 +11832,7 @@ NsAsyncWritePrepare(const char *buffer, size_t nbyte)
  * Results:
  *      NS_OK when the request was queued or written synchronously.
  *      NS_ERROR when the descriptor is invalid or the synchronous write
- *      could not write all data.
+ *      could not write all data, including a timeout waiting for the drain.
  *
  * Side effects:
  *      May enqueue data or perform synchronous I/O. When the writer must be
@@ -11834,6 +11874,13 @@ NsAsyncWriteSubmit(int fd, void *preparedPtr, void **wakeTokenPtr)
             Ns_MutexLock(&queuePtr->lock);
 
             if (!queuePtr->stopped) {
+                AsyncWriterFd *fdPtr = writerPtr->cachedFdPtr;
+
+                if (fdPtr == NULL || fdPtr->fd != fd) {
+                    fdPtr = AsyncWriterFdGet(writerPtr, fd, NS_TRUE);
+                }
+                writePtr->fdPtr = fdPtr;
+                writePtr->sequence = ++fdPtr->submitted;
                 trigger = queuePtr->sockPtr == NULL;
 
                 writePtr->nextPtr = queuePtr->sockPtr;
@@ -11852,6 +11899,44 @@ NsAsyncWriteSubmit(int fd, void *preparedPtr, void **wakeTokenPtr)
                 return NS_OK;
             }
 
+            /*
+             * Only older writes to this descriptor constrain fallback order.
+             * The consumer publishes progress without taking the queue lock.
+             * Short timed waits avoid a lost notification: descriptor progress
+             * can advance before the global drain's final broadcast, and a
+             * later write to a different descriptor can still be blocked.
+             */
+            {
+                AsyncWriterFd *fdPtr = AsyncWriterFdGet(writerPtr, fd, NS_FALSE);
+                uint64_t       target = fdPtr != NULL ? fdPtr->submitted : 0u;
+                Ns_Time        timeout = {0, 0};
+                bool           haveTimeout = NS_FALSE;
+
+                while (fdPtr != NULL && Ns_AtomicUint64LoadAcquire(&fdPtr->completed) < target) {
+                    Ns_Time now, wake;
+
+                    Ns_GetTime(&now);
+                    if (!haveTimeout) {
+                        timeout = now;
+                        Ns_IncrTime(&timeout, nsconf.shutdowntimeout.sec,
+                                    nsconf.shutdowntimeout.usec);
+                        haveTimeout = NS_TRUE;
+                    }
+                    if (Ns_DiffTime(&now, &timeout, NULL) >= 0) {
+                        Ns_MutexUnlock(&queuePtr->lock);
+                        AsyncWriterRelease(writePtr);
+                        ns_fprintf(stderr, "timeout waiting for async writer fd %d\n", fd);
+                        errno = ETIMEDOUT;
+                        return NS_ERROR;
+                    }
+                    wake = now;
+                    Ns_IncrTime(&wake, 0, 10000);
+                    if (Ns_DiffTime(&wake, &timeout, NULL) > 0) {
+                        wake = timeout;
+                    }
+                    (void)Ns_CondTimedWait(&queuePtr->cond, &queuePtr->lock, &wake);
+                }
+            }
             Ns_MutexUnlock(&queuePtr->lock);
         }
 
@@ -12041,61 +12126,224 @@ AsyncWriterGet(void)
 /*
  *----------------------------------------------------------------------
  *
- * AsyncWriterDrainList --
+ * AsyncWriterFdGet --
  *
- *      Drain a list of asynchronous write requests, clearing *listPtr
- *      before processing its entries. Attempt one write per request,
- *      report failed or incomplete writes through WriteWarningRaw(),
- *      and release each request regardless of the write result.
+ *      Find the persistent completion state for a descriptor, creating it
+ *      when requested. The caller must hold the existing queue mutex. The
+ *      normal enqueue path caches its last descriptor to avoid a hash walk.
  *
- *      Decrement *counterPtr for every request. When activeList is true,
- *      also decrement queuePtr->queuesize, since active requests are
- *      included in that count. The msg argument identifies the drain
- *      operation in write diagnostics.
+ * Results:
+ *      The descriptor state, or NULL when absent and create is false.
  *
- *      The caller must own the supplied list and provide any necessary
- *      synchronization for the counters. This function acquires no locks.
+ * Side effects:
+ *      May allocate and initialize one process-lifetime descriptor entry.
+ *      No additional queue mutex acquisition is performed.
+ *
+ *----------------------------------------------------------------------
+ */
+static AsyncWriterFd *
+AsyncWriterFdGet(AsyncWriter *writerPtr, int fd, bool create)
+{
+    AsyncWriterFd *fdPtr = writerPtr->cachedFdPtr;
+    size_t        bucket = (unsigned int)fd % 64u;
+
+    if (fdPtr == NULL || fdPtr->fd != fd) {
+        for (fdPtr = writerPtr->fds[bucket]; fdPtr != NULL; fdPtr = fdPtr->nextPtr) {
+            if (fdPtr->fd == fd) {
+                break;
+            }
+        }
+        if (fdPtr == NULL && create) {
+            fdPtr = ns_calloc(1u, sizeof(AsyncWriterFd));
+            fdPtr->fd = fd;
+            Ns_AtomicUint64Init(&fdPtr->completed, 0u);
+            fdPtr->nextPtr = writerPtr->fds[bucket];
+            writerPtr->fds[bucket] = fdPtr;
+        }
+        if (fdPtr != NULL) {
+            writerPtr->cachedFdPtr = fdPtr;
+        }
+    }
+    return fdPtr;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * AsyncWriterBatchFlush --
+ *
+ *      Write and clear a consumer-owned staging buffer before changing
+ *      descriptors, reaching the batch limit, or acknowledging a drain.
+ *      The caller owns the buffer and its counters. This function acquires
+ *      no locks and must be called without the queue mutex.
+ *
+ * Results:
+ *      None. Write failures are reported directly to stderr by the write
+ *      helper, avoiding recursion through the logging subsystem.
+ *
+ * Side effects:
+ *      Performs file I/O, updates active-job counters, and resets the
+ *      supplied buffer length and job count, including on write failure.
+ *
+ *----------------------------------------------------------------------
+ */
+static void
+AsyncWriterBatchFlush(AsyncWriter *writerPtr, SpoolerQueue *queuePtr,
+                      int fd, const char *buffer, size_t *lengthPtr,
+                      size_t *jobsPtr)
+{
+    if (*jobsPtr > 0u) {
+        (void)AsyncWriteSynchronous(fd, buffer, *lengthPtr);
+        Ns_AtomicUint64StoreRelease(&writerPtr->batchFdPtr->completed, writerPtr->batchSequence);
+        writerPtr->stats.writing -= *jobsPtr;
+        queuePtr->queuesize -= *jobsPtr;
+        *lengthPtr = 0u;
+        *jobsPtr = 0u;
+    }
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * AsyncWriterBatchThread --
+ *
+ *      Run the asynchronous file consumer for both writer configurations.
+ *      With batching enabled, collect wakeups for a fixed interval, detach
+ *      once, and combine consecutive records up to the byte limit. With
+ *      batching disabled, detach immediately and write individual records.
+ *
+ *      A lifecycle-only atomic signal bypasses collection during a drain.
+ *      Intermediate wakeups and timer expiration acquire no queue locks.
+ *      Queue state is sampled while detaching under the queue mutex. In
+ *      particular, shutdown can only end the loop after its sampled drain
+ *      has completed and been acknowledged, never through a later unlocked
+ *      shutdown check. Producers retain the existing admission/wakeup path.
  *
  * Results:
  *      None.
  *
  * Side effects:
- *      Clears the supplied list, attempts writes, updates counters, and
- *      frees all requests. Short or failed writes are not retried.
+ *      Writes and releases queued requests, optionally allocates a staging
+ *      buffer, updates queue statistics, and acknowledges drain completion.
+ *      File I/O is always performed outside the queue mutex.
  *
  *----------------------------------------------------------------------
  */
 static void
-AsyncWriterDrainList(AsyncWriteData **listPtr, size_t *counterPtr,
-                     SpoolerQueue *queuePtr, bool activeList,
-                     const char *msg)
+AsyncWriterBatchThread(SpoolerQueue *queuePtr, AsyncWriter *writerPtr)
 {
-    AsyncWriteData *curPtr, *nextPtr;
+    char       *buffer = writerPtr->batchsize > 0u ? ns_malloc(writerPtr->batchsize) : NULL;
+    size_t      length = 0u, jobs = 0u;
+    int         fd = NS_INVALID_FD;
+    PollData    pdata;
+    bool        shutdown = NS_FALSE;
 
-    curPtr = *listPtr;
-    *listPtr = NULL;
+    PollCreate(&pdata);
+    while (!shutdown) {
+        AsyncWriteData *listPtr, *fifoPtr = NULL;
+        bool            stopped;
+        Ns_Time         deadline;
+        int             timeout = 30000;
+        bool            collecting = NS_FALSE;
 
-    while (curPtr != NULL) {
-        ssize_t written;
+        for (;;) {
+            PollReset(&pdata);
+            (void)PollSet(&pdata, queuePtr->pipe[0], (short)POLLIN, NULL);
+            (void)PollWait(&pdata, timeout);
+            if (PollIn(&pdata, 0)) {
+                char trigger;
 
-        nextPtr = curPtr->nextPtr;
+                if (ns_recv(queuePtr->pipe[0], &trigger, 1u, 0) != 1) {
+                    Ns_Fatal("asynclogwriter: trigger ns_recv() failed: %s",
+                             ns_sockstrerror(ns_sockerrno));
+                }
+                if (!collecting) {
+                    Ns_GetTime(&deadline);
+                    Ns_IncrTime(&deadline, writerPtr->flushinterval.sec,
+                                writerPtr->flushinterval.usec);
+                    collecting = NS_TRUE;
+                }
+            }
+            if ((writerPtr->batchsize == 0u && collecting)
+                || Ns_AtomicUint32LoadAcquire(&writerPtr->drainRequested) != 0u) {
+                break;
+            }
+            if (collecting) {
+                Ns_Time now, diff;
 
-        assert(*counterPtr > 0u);
-        (*counterPtr)--;
-
-        written = ns_write(curPtr->fd, curPtr->buf, curPtr->bufsize);
-        if (unlikely(written != (ssize_t)curPtr->bufsize)) {
-            WriteWarningRaw(msg, curPtr->fd, curPtr->bufsize, written);
+                Ns_GetTime(&now);
+                if (Ns_DiffTime(&deadline, &now, &diff) <= 0) {
+                    break;
+                }
+                timeout = (int)(diff.sec * 1000 + (diff.usec + 999) / 1000);
+            }
         }
 
-        if (activeList) {
-            assert(queuePtr->queuesize > 0);
-            queuePtr->queuesize--;
-        }
+        Ns_MutexLock(&queuePtr->lock);
+        listPtr = queuePtr->sockPtr;
+        queuePtr->sockPtr = NULL;
+        writerPtr->stats.queued = 0u;
+        stopped = queuePtr->stopped;
+        shutdown = queuePtr->shutdown;
+        Ns_MutexUnlock(&queuePtr->lock);
 
-        AsyncWriterRelease(curPtr);
-        curPtr = nextPtr;
+        while (listPtr != NULL) {
+            AsyncWriteData *nextPtr = listPtr->nextPtr;
+
+            Push(listPtr, fifoPtr);
+            listPtr = nextPtr;
+            writerPtr->stats.writing++;
+            queuePtr->queuesize++;
+        }
+        while (fifoPtr != NULL) {
+            AsyncWriteData *curPtr = fifoPtr;
+
+            fifoPtr = curPtr->nextPtr;
+            if (jobs > 0u
+                && (fd != curPtr->fd
+                    || curPtr->bufsize > writerPtr->batchsize - length)) {
+                AsyncWriterBatchFlush(writerPtr, queuePtr, fd, buffer, &length, &jobs);
+            }
+            if (curPtr->bufsize >= writerPtr->batchsize) {
+                (void)AsyncWriteSynchronous(curPtr->fd, curPtr->buf, curPtr->bufsize);
+                Ns_AtomicUint64StoreRelease(&curPtr->fdPtr->completed, curPtr->sequence);
+                writerPtr->stats.writing--;
+                queuePtr->queuesize--;
+            } else {
+                fd = curPtr->fd;
+                writerPtr->batchFdPtr = curPtr->fdPtr;
+                writerPtr->batchSequence = curPtr->sequence;
+                memcpy(buffer + length, curPtr->buf, curPtr->bufsize);
+                length += curPtr->bufsize;
+                jobs++;
+                if (length == writerPtr->batchsize) {
+                    AsyncWriterBatchFlush(writerPtr, queuePtr, fd, buffer, &length, &jobs);
+                }
+            }
+            AsyncWriterRelease(curPtr);
+        }
+        if (jobs > 0u) {
+            AsyncWriterBatchFlush(writerPtr, queuePtr, fd, buffer, &length, &jobs);
+        }
+        if (stopped) {
+            Ns_MutexLock(&queuePtr->lock);
+            writerPtr->drained = NS_TRUE;
+            if (!queuePtr->shutdown) {
+                Ns_AtomicUint32StoreRelease(&writerPtr->drainRequested, 0u);
+                /* A timed-out pause relinquished ownership without reopening
+                 * admission while the old drain was still in progress.
+                 */
+                if (writerPtr->pauses == 0u) {
+                    queuePtr->stopped = NS_FALSE;
+                }
+            }
+            Ns_CondBroadcast(&queuePtr->cond);
+            Ns_MutexUnlock(&queuePtr->lock);
+        }
     }
+    ns_free(buffer);
+    PollFree(&pdata);
+    Ns_Log(Notice, "exiting");
 }
 
 /*
@@ -12103,7 +12351,7 @@ AsyncWriterDrainList(AsyncWriteData **listPtr, size_t *counterPtr,
  *
  * AsyncWriterThread --
  *
- *      Thread that implements nonblocking write operations to files
+ *      Thread entry point for asynchronous writes to log files
  *
  * Results:
  *      None.
@@ -12116,197 +12364,15 @@ AsyncWriterDrainList(AsyncWriteData **listPtr, size_t *counterPtr,
 static void
 AsyncWriterThread(void *arg)
 {
-    SpoolerQueue   *queuePtr = (SpoolerQueue*)arg;
-    char            charBuffer[1];
-    int             pollTimeout;
-    Ns_ReturnCode   status;
-    bool            stopping = NS_FALSE;
-    AsyncWriteData *curPtr, *nextPtr, *writePtr = NULL;
-    PollData        pdata;
-    AsyncWriter    *writerPtr = AsyncWriterGet();
+    SpoolerQueue *queuePtr = (SpoolerQueue *)arg;
+    AsyncWriter  *writerPtr = AsyncWriterGet();
 
     assert(writerPtr != NULL);
 
     Ns_ThreadSetName("-asynclogwriter%d-", queuePtr->id);
     queuePtr->threadName = Ns_ThreadGetName();
 
-    /*
-     * Allocate and initialize controlling variables
-     */
-
-    PollCreate(&pdata);
-
-    /*
-     * Loop forever until signaled to shutdown and all
-     * connections are complete and gracefully closed.
-     */
-
-    while (!stopping) {
-
-        /*
-         * Always listen to the trigger pipe. We could as well perform
-         * in the writer thread async write operations, but for the
-         * effect of reducing latency in connection threads, this is
-         * not an issue. To keep things simple, we perform the
-         * typically small write operations without testing for POLLOUT.
-         */
-
-        PollReset(&pdata);
-        (void)PollSet(&pdata, queuePtr->pipe[0], (short)POLLIN, NULL);
-
-        if (writePtr == NULL) {
-            pollTimeout = 30 * 1000;
-        } else {
-            pollTimeout = 0;
-        }
-
-        /*
-         * Wait for data
-         */
-        /*n =*/ (void) PollWait(&pdata, pollTimeout);
-
-        /*
-         * Select and drain the trigger pipe if necessary.
-         */
-        if (PollIn(&pdata, 0)) {
-            if (ns_recv(queuePtr->pipe[0], charBuffer, 1u, 0) != 1) {
-                Ns_Fatal("asynclogwriter: trigger ns_recv() failed: %s",
-                         ns_sockstrerror(ns_sockerrno));
-            }
-            if (queuePtr->stopped) {
-                AsyncWriteData *queuedPtr;
-
-                /*
-                 * Drain active writer jobs. These jobs are on writePtr and are counted
-                 * both in writerPtr->stats.writing and queuePtr->queuesize.
-                 */
-                AsyncWriterDrainList(&writePtr, &writerPtr->stats.writing,
-                                     queuePtr, NS_TRUE, "drain writer");
-
-                /*
-                 * Detach queued-but-not-yet-active jobs under the queue lock. These jobs
-                 * are counted in writerPtr->stats.queued, but not in queuePtr->queuesize.
-                 */
-                Ns_MutexLock(&queuePtr->lock);
-                queuedPtr = queuePtr->sockPtr;
-                queuePtr->sockPtr = NULL;
-                Ns_MutexUnlock(&queuePtr->lock);
-
-                AsyncWriterDrainList(&queuedPtr, &writerPtr->stats.queued,
-                                     queuePtr, NS_FALSE, "drain queue");
-
-                /*
-                 * Notify the caller, normally NsAsyncWriterQueueDisable(), that the
-                 * async writer queue has been drained.
-                 */
-                Ns_CondBroadcast(&queuePtr->cond);
-            }
-        }
-
-        /*
-         * Write to all available file descriptors
-         */
-
-        curPtr = writePtr;
-        writePtr = NULL;
-
-        while (curPtr != NULL) {
-            ssize_t written;
-
-            nextPtr = curPtr->nextPtr;
-            status = NS_OK;
-
-            QueueStatsDecr(writerPtr->stats.writing, "async writer writing");
-
-            /*
-             * Write the actual data and allow for partial write operations.
-             */
-            written = ns_write(curPtr->fd, curPtr->buf, curPtr->bufsize);
-            if (unlikely(written < 0)) {
-                status = NS_ERROR;
-            } else {
-                curPtr->size -= (size_t)written;
-                curPtr->nsent += written;
-                curPtr->bufsize -= (size_t)written;
-                if (curPtr->data != NULL) {
-                    curPtr->buf += written;
-                }
-            }
-
-            if (unlikely(status != NS_OK)) {
-                AsyncWriterRelease(curPtr);
-                queuePtr->queuesize--;
-            } else {
-
-                /*
-                 * The write operation was successful. Check if there
-                 * is some remaining data to write. If not we are done
-                 * with this request can release the write buffer.
-                 */
-                if (curPtr->size > 0u) {
-                    Push(curPtr, writePtr);
-                    writerPtr->stats.writing++;
-                } else {
-                    AsyncWriterRelease(curPtr);
-                    queuePtr->queuesize--;
-                }
-            }
-
-            curPtr = nextPtr;
-        }
-
-
-        /*
-         * Check for shutdown
-         */
-        stopping = queuePtr->shutdown;
-        if (stopping) {
-            curPtr = queuePtr->sockPtr;
-            assert(writePtr == NULL);
-            while (curPtr != NULL) {
-                ssize_t written = ns_write(curPtr->fd, curPtr->buf, curPtr->bufsize);
-                if (unlikely(written != (ssize_t)curPtr->bufsize)) {
-                    WriteWarningRaw("shutdown", curPtr->fd, curPtr->bufsize, written);
-                }
-                curPtr = curPtr->nextPtr;
-            }
-        } else {
-            /*
-             * Add freshly submitted jobs to the active writer list.
-             * Detach the complete list and update the queued-job gauge
-             * while holding the queue lock, then process the detached
-             * list after releasing the lock.  The detached list is
-             * private to this writer thread, keeping the producer-side
-             * critical section short.
-             */
-            Ns_MutexLock(&queuePtr->lock);
-            curPtr = queuePtr->sockPtr;
-            queuePtr->sockPtr = NULL;
-            writerPtr->stats.queued = 0u;
-            Ns_MutexUnlock(&queuePtr->lock);
-
-            while (curPtr != NULL) {
-                nextPtr = curPtr->nextPtr;
-
-                Push(curPtr, writePtr);
-                writerPtr->stats.writing++;
-
-                queuePtr->queuesize++;
-                curPtr = nextPtr;
-            }
-            queuePtr->curPtr = writePtr;
-        }
-
-    }
-
-    PollFree(&pdata);
-
-    Ns_MutexLock(&queuePtr->lock);
-    queuePtr->stopped = NS_TRUE;
-    Ns_MutexUnlock(&queuePtr->lock);
-
-    Ns_Log(Notice, "exiting");
-
+    AsyncWriterBatchThread(queuePtr, writerPtr);
 }
 
 /*
@@ -12529,12 +12595,24 @@ AsyncLogfileCloseObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_S
         result = TCL_ERROR;
 
     } else {
-        int rc = ns_close(fd);
+        AsyncWriter *writerPtr = AsyncWriterGet();
+        bool asyncWriterEnabled = writerPtr != NULL;
+        int rc;
+
+        /* Drain staged records before fd can be closed and reused. */
+        if (asyncWriterEnabled && NsAsyncWriterQueueDisable(NS_FALSE) != NS_OK) {
+            Ns_TclPrintfResult(interp, "could not drain async writer before closing fd %d", fd);
+            return TCL_ERROR;
+        }
+        rc = ns_close(fd);
 
         if (rc != 0) {
             Ns_TclPrintfResult(interp, "could not close fd %d: %s",
                                fd, Tcl_PosixError(interp));
             result = TCL_ERROR;
+        }
+        if (asyncWriterEnabled) {
+            NsAsyncWriterQueueEnable();
         }
     }
     return result;

@@ -23,6 +23,8 @@
 #define Ns_AtomicUint64Destroy Test_Ns_AtomicUint64Destroy
 #define Ns_AtomicUint64FetchAddRelaxed Test_Ns_AtomicUint64FetchAddRelaxed
 #define Ns_AtomicUint64LoadRelaxed Test_Ns_AtomicUint64LoadRelaxed
+#define Ns_AtomicUint64LoadAcquire Test_Ns_AtomicUint64LoadAcquire
+#define Ns_AtomicUint64StoreRelease Test_Ns_AtomicUint64StoreRelease
 
 #include "atomic.c"
 #include "atomictest.c"

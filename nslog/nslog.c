@@ -740,6 +740,10 @@ LogObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *c
         if (Ns_ParseObjv(NULL, largs, interp, 2, objc, objv) != NS_OK) {
             result = TCL_ERROR;
         } else {
+            if (filepath != NULL && NsAsyncWriterQueueDisable(NS_FALSE) != NS_OK) {
+                Ns_TclPrintfResult(interp, "could not drain async writer before changing log file");
+                return TCL_ERROR;
+            }
             Ns_MutexLock(&logPtr->lock);
 
             if (filepath != NULL) {
@@ -759,6 +763,9 @@ LogObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *c
 
             Tcl_SetObjResult(interp, Tcl_NewStringObj(logPtr->filename, TCL_INDEX_NONE));
             Ns_MutexUnlock(&logPtr->lock);
+            if (filepath != NULL) {
+                NsAsyncWriterQueueEnable();
+            }
         }
         break;
     }
@@ -775,6 +782,13 @@ LogObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *c
         } else {
             Ns_ReturnCode status = NS_ERROR;
 
+            /* Stop admission and drain before taking the producer mutex.
+             * This also covers explicit-path rotation, which bypasses LogRoll.
+             */
+            if (NsAsyncWriterQueueDisable(NS_FALSE) != NS_OK) {
+                Ns_TclPrintfResult(interp, "could not drain async writer before rolling log file");
+                return TCL_ERROR;
+            }
             Ns_MutexLock(&logPtr->lock);
             if (filepath == NULL) {
                 status = LogRoll(logPtr);
@@ -803,6 +817,7 @@ LogObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *c
                                    logPtr->filename, Tcl_PosixError(interp));
             }
             Ns_MutexUnlock(&logPtr->lock);
+            NsAsyncWriterQueueEnable();
             if (status != NS_OK) {
                 result = TCL_ERROR;
             }
@@ -1525,9 +1540,13 @@ LogCallbackProc(Ns_LogCallbackProc proc, void *arg, const char *desc)
     Ns_ReturnCode status;
     Log          *logPtr = arg;
 
-    Ns_MutexLock(&logPtr->lock);
-    status =(*proc)(logPtr);
-    Ns_MutexUnlock(&logPtr->lock);
+    status = NsAsyncWriterQueueDisable(NS_FALSE);
+    if (status == NS_OK) {
+        Ns_MutexLock(&logPtr->lock);
+        status =(*proc)(logPtr);
+        Ns_MutexUnlock(&logPtr->lock);
+        NsAsyncWriterQueueEnable();
+    }
 
     if (status != NS_OK) {
         Ns_Log(Error, "nslog: failed: %s '%s': '%s'", desc, logPtr->filename,

@@ -746,6 +746,71 @@ Ns_AtomicUint64LoadRelaxed(Ns_AtomicUint64 *atomicPtr)
 }
 
 /*
+ *----------------------------------------------------------------------
+ *
+ * Ns_AtomicUint64LoadAcquire --
+ *
+ *      Read an initialized atomic integer with acquire ordering. Observing
+ *      a release store also acquires the state published by that store.
+ *
+ * Results:
+ *      The current value.
+ *
+ * Side effects:
+ *      Temporarily acquires the fallback mutex where native atomics are
+ *      unavailable.
+ *
+ *----------------------------------------------------------------------
+ */
+uint64_t
+Ns_AtomicUint64LoadAcquire(Ns_AtomicUint64 *atomicPtr)
+{
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    return (uint64_t)InterlockedCompareExchange64(&atomicPtr->value, 0, 0);
+#elif defined(HAVE_GNU_ATOMIC_UINT64_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    return __atomic_load_n(&atomicPtr->value, __ATOMIC_ACQUIRE);
+#else
+    uint64_t value;
+
+    Ns_MutexLock(&atomicPtr->lock);
+    value = atomicPtr->value;
+    Ns_MutexUnlock(&atomicPtr->lock);
+    return value;
+#endif
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * Ns_AtomicUint64StoreRelease --
+ *
+ *      Publish a value through an initialized atomic integer with release
+ *      ordering, for consumers using Ns_AtomicUint64LoadAcquire().
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Replaces the value, temporarily acquiring the fallback mutex where
+ *      native atomics are unavailable.
+ *
+ *----------------------------------------------------------------------
+ */
+void
+Ns_AtomicUint64StoreRelease(Ns_AtomicUint64 *atomicPtr, uint64_t value)
+{
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    (void)InterlockedExchange64(&atomicPtr->value, (LONG64)value);
+#elif defined(HAVE_GNU_ATOMIC_UINT64_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    __atomic_store_n(&atomicPtr->value, value, __ATOMIC_RELEASE);
+#else
+    Ns_MutexLock(&atomicPtr->lock);
+    atomicPtr->value = value;
+    Ns_MutexUnlock(&atomicPtr->lock);
+#endif
+}
+
+/*
  * Local Variables:
  * mode: c
  * c-basic-offset: 4
