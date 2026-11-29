@@ -57,15 +57,34 @@ typedef struct Sess {
     struct NS_SOCKADDR_STORAGE sa;
 } Sess;
 
+typedef enum {
+    INPUT_DATA, INPUT_IAC, INPUT_OPTION, INPUT_SUBNEG, INPUT_SUBNEG_IAC
+} InputState;
+
+typedef enum {
+    LINE_CLOSED, LINE_RECEIVED, LINE_INTERRUPT
+} LineResult;
+
+/* Input buffering and Telnet negotiation belong to the whole session, including
+ * login, so acknowledgements and following input are never discarded. */
+typedef struct Input {
+    char bytes[2048];
+    size_t pos, length;
+    InputState state;
+    unsigned int verb;
+    bool serverEcho, afterCR;
+} Input;
+
 /*
  * The following functions are defined locally.
  */
 
+static bool SendBytes(NS_SOCKET sock, const char *bytes, size_t length);
 static Ns_SockProc AcceptProc;
 static TCL_OBJCMDPROC_T ExitObjCmd;
-static bool Login(const Sess *sessPtr, Tcl_DString *unameDSPtr);
-static bool GetLine(NS_SOCKET sock, const char *prompt, Tcl_DString *dsPtr, bool echo, Tcl_DString *pendingPtr)
-    NS_GNUC_NONNULL(2,3);
+static bool Login(const Sess *sessPtr, Tcl_DString *unameDSPtr, Input *inputPtr);
+static LineResult GetLine(NS_SOCKET sock, const char *prompt, Tcl_DString *dsPtr, bool echo, Input *inputPtr)
+    NS_GNUC_NONNULL(2,3,5);
 static void LoadUsers(Mod *localModPtr, const char *server, const char *module)
     NS_GNUC_NONNULL(1,3);
 static bool ResolveHost(Tcl_DString *dsPtr, const char *host)
@@ -93,24 +112,24 @@ Ns_ModuleGetInfo(Ns_ModuleInfo *infoPtr)
                       1u);
 }
 
-/*
- * The following values are sent to the telnet client to enable
- * and disable password prompt echo.
- */
-
+/* Telnet protocol commands and options used by the session reader. */
 #define TN_IAC  255u
 #define TN_WILL 251u
 #define TN_WONT 252u
 #define TN_DO   253u
 #define TN_DONT 254u
+#define TN_SB   250u
+#define TN_SE   240u
 #define TN_EOF  236u
 #define TN_IP   244u
+#define TN_EC   247u
+#define TN_EL   248u
 #define TN_ECHO   1u
+#define TN_SGA    3u
 
-static const unsigned char do_echo[]    = {TN_IAC, TN_DO,   TN_ECHO};
-static const unsigned char dont_echo[]  = {TN_IAC, TN_DONT, TN_ECHO};
-static const unsigned char will_echo[]  = {TN_IAC, TN_WILL, TN_ECHO};
-static const unsigned char wont_echo[]  = {TN_IAC, TN_WONT, TN_ECHO};
+static const unsigned char remote_echo[] = {
+    TN_IAC, TN_WILL, TN_ECHO, TN_IAC, TN_WILL, TN_SGA
+};
 
 /*
  * Define the version of the module (usually 1).
@@ -590,7 +609,8 @@ static void
 EvalThread(void *arg)
 {
     Tcl_Interp *interp = NULL;
-    Tcl_DString ds, unameDS, pending;
+    Tcl_DString ds, unameDS;
+    Input       input = {0};
     char        ipString[NS_IPADDR_SIZE];
     int         ncmd, stop;
     Sess       *sessPtr = arg;
@@ -603,14 +623,16 @@ EvalThread(void *arg)
 
     Tcl_DStringInit(&ds);
     Tcl_DStringInit(&unameDS);
-    Tcl_DStringInit(&pending);
     Ns_DStringPrintf(&ds, "-nscp:%d-", sessPtr->id);
     Ns_ThreadSetName("%s", ds.string);
     Tcl_DStringSetLength(&ds, 0);
     sessPtr->viaLoopback = STREQ(ipString, "::1") || (strncmp(ipString, "127.", 4u) == 0);
 
     Ns_Log(Notice, "nscp: %s connected (loopback %d)", ipString, sessPtr->viaLoopback);
-    if (!Login(sessPtr, &unameDS)) {
+    /* Negotiate remote echo before the first prompt. SGA lets Telnet clients
+     * send interactive keystrokes immediately instead of buffering a line. */
+    if (!SendBytes(sessPtr->sock, (const char *)remote_echo, sizeof(remote_echo))
+        || !Login(sessPtr, &unameDS, &input)) {
         goto done;
     }
 
@@ -648,8 +670,13 @@ EvalThread(void *arg)
 retry:
         snprintf(buf, sizeof(buf), "%s:nscp %d> ", server, ncmd);
         for (;;) {
-            if (!GetLine(sessPtr->sock, buf, &ds, NS_TRUE, &pending)) {
+            LineResult lineStatus = GetLine(sessPtr->sock, buf, &ds, NS_TRUE, &input);
+
+            if (lineStatus == LINE_CLOSED) {
                 goto done;
+            } else if (lineStatus == LINE_INTERRUPT) {
+                Tcl_DStringSetLength(&ds, 0);
+                goto retry;
             }
             if (Tcl_CommandComplete(ds.string) != 0) {
                 break;
@@ -688,7 +715,6 @@ retry:
 done:
     Tcl_DStringFree(&ds);
     Tcl_DStringFree(&unameDS);
-    Tcl_DStringFree(&pending);
     if (interp != NULL) {
         Ns_TclDeAllocateInterp(interp);
     }
@@ -699,156 +725,225 @@ done:
 }
 
 
-/*
- *----------------------------------------------------------------------
- *
- * GetLine --
- *
- *      Prompt for a line of input from the remote.  \r\n sequences
- *      are translated to \n. When pendingPtr is supplied, return one
- *      physical line and retain any following input for the next call.
- *
- * Results:
- *      NS_TRUE if line received, NS_FALSE if remote dropped.
- *
- * Side effects:
- *      None.
- *
- *----------------------------------------------------------------------
- */
-
+/* Send all bytes, including short writes. */
 static bool
-GetLine(NS_SOCKET sock, const char *prompt, Tcl_DString *dsPtr, bool echo, Tcl_DString *pendingPtr)
+SendBytes(NS_SOCKET sock, const char *bytes, size_t length)
 {
-    char    buf[2048];
-    int     retry = 0;
-    bool    result = NS_FALSE;
-    ssize_t n;
-    size_t  promptLength;
+    while (length > 0u) {
+        ssize_t sent = ns_send(sock, bytes, length, 0);
 
-    NS_NONNULL_ASSERT(prompt != NULL);
-    NS_NONNULL_ASSERT(dsPtr != NULL);
-
-    /*
-     * Suppress output on things like password prompts.
-     */
-
-    if (!echo) {
-        (void)ns_send(sock, (const void*)will_echo, 3u, 0);
-        (void)ns_send(sock, (const void*)dont_echo, 3u, 0);
-        (void)ns_recv(sock, buf, sizeof(buf), 0); /* flush client ack thingies */
+        if (sent <= 0) {
+            return NS_FALSE;
+        }
+        bytes += sent;
+        length -= (size_t)sent;
     }
-    promptLength = strlen(prompt);
-    if (ns_send(sock, prompt, promptLength, 0) != (ssize_t)promptLength) {
-        goto bail;
+    return NS_TRUE;
+}
+
+/* Erase one UTF-8 character without crossing the current physical line. */
+static size_t
+EraseChar(Tcl_DString *dsPtr, TCL_SIZE_T start, size_t promptLength,
+          Tcl_DString *outputPtr, bool echo)
+{
+    TCL_SIZE_T end = dsPtr->length, pos = end - 1, i;
+    size_t column = promptLength, width = 1u;
+
+    if (end <= start) {
+        return 0u;
     }
+    while (pos > start && (UCHAR(dsPtr->string[pos]) & 0xc0u) == 0x80u) {
+        --pos;
+    }
+    if (dsPtr->string[pos] == '\t') {
+        for (i = start; i < pos; ++i) {
+            unsigned char c = UCHAR(dsPtr->string[i]);
 
-    do {
-        if (pendingPtr != NULL && pendingPtr->length > 0) {
-            n = (ssize_t)((size_t)pendingPtr->length < sizeof(buf)
-                          ? (size_t)pendingPtr->length : sizeof(buf));
-            memcpy(buf, pendingPtr->string, (size_t)n);
-            memmove(pendingPtr->string, pendingPtr->string + n,
-                    (size_t)pendingPtr->length - (size_t)n);
-            Tcl_DStringSetLength(pendingPtr, pendingPtr->length - (TCL_SIZE_T)n);
-        } else {
-            n = ns_recv(sock, buf, sizeof(buf), 0);
+            if (c == '\t') {
+                column += 8u - column % 8u;
+            } else if ((c & 0xc0u) != 0x80u) {
+                ++column;
+            }
         }
-        if (n <= 0) {
-            result = NS_FALSE;
-            goto bail;
+        width = 8u - column % 8u;
+    }
+    Tcl_DStringSetLength(dsPtr, pos);
+    if (echo) {
+        size_t remaining = width;
+
+        while (remaining-- > 0u) {
+            Tcl_DStringAppend(outputPtr, "\b \b", 3);
         }
+    }
+    return width;
+}
 
-        /*
-         * This EOT checker cannot happen in the context of telnet.
-         */
-        if (n == 1 && buf[0] == '\4') {
-            result = NS_FALSE;
-            goto bail;
+/*
+ * GetLine -- Read one physical line, retaining unread socket bytes and Telnet
+ * parser state across calls. Echo only bytes belonging to this line, so a
+ * paste cannot appear ahead of the prompts/results for earlier commands.
+ * Telnet clients negotiate remote echo; raw socket clients remain unechoed.
+ * Return 2 on interrupt, 1 on a line, or 0 on EOF/error.
+ */
+static LineResult
+GetLine(NS_SOCKET sock, const char *prompt, Tcl_DString *dsPtr, bool echo, Input *inputPtr)
+{
+    Tcl_DString output;
+    TCL_SIZE_T start = dsPtr->length;
+    size_t promptLength = strlen(prompt), column = promptLength;
+    LineResult result = LINE_CLOSED;
+
+    Tcl_DStringInit(&output);
+    if (!SendBytes(sock, prompt, promptLength)) {
+        goto done;
+    }
+    for (;;) {
+        unsigned char c;
+        bool visible;
+
+        if (inputPtr->pos == inputPtr->length) {
+            ssize_t n;
+
+            if (!SendBytes(sock, output.string, (size_t)output.length)) {
+                goto done;
+            }
+            Tcl_DStringSetLength(&output, 0);
+            n = ns_recv(sock, inputPtr->bytes, sizeof(inputPtr->bytes), 0);
+            if (n <= 0) {
+                goto done;
+            }
+            inputPtr->pos = 0u;
+            inputPtr->length = (size_t)n;
         }
+        c = UCHAR(inputPtr->bytes[inputPtr->pos++]);
 
-        /*
-         * Deal with telnet IAC commands in some sane way.
-         */
-
-        if (n > 1 && UCHAR(buf[0]) == TN_IAC) {
-            if ((UCHAR(buf[1]) == TN_EOF) || (UCHAR(buf[1]) == TN_IP)) {
-                result = NS_FALSE;
-                goto bail;
-            } else if ((UCHAR(buf[1]) == TN_WONT) && (retry < 2)) {
-                /*
-                 * It seems like the flush at the bottom of this func
-                 * does not always get all the acks, thus an echo ack
-                 * showing up here. Not clear why this would be.  Need
-                 * to investigate further. For now, breeze past these
-                 * (within limits).
-                 */
-                retry++;
+        /* Parse options anywhere in the stream, including split IAC triples. */
+        switch (inputPtr->state) {
+        case INPUT_IAC:
+            inputPtr->state = INPUT_DATA;
+            if (c == TN_WILL || c == TN_WONT || c == TN_DO || c == TN_DONT) {
+                inputPtr->verb = c;
+                inputPtr->state = INPUT_OPTION;
                 continue;
-            } else {
-                Ns_Log(Warning, "nscp: "
-                       "unsupported telnet IAC code received from client");
-                result = NS_FALSE;
-                goto bail;
+            } else if (c == TN_SB) {
+                inputPtr->state = INPUT_SUBNEG;
+                continue;
+            } else if (c == TN_EOF) {
+                goto done;
+            } else if (c == TN_IP) {
+                c = '\3';
+            } else if (c == TN_EC) {
+                c = '\b';
+            } else if (c == TN_EL) {
+                c = '\25';
+            } else if (c != TN_IAC) {
+                continue;
             }
-        }
+            break;
+        case INPUT_OPTION: {
+            unsigned char reply[] = {TN_IAC, 0u, c};
 
-        /*
-         * Return one physical line at a time. The evaluator combines lines
-         * until Tcl_CommandComplete(), so pasted commands get individual
-         * results without splitting backslash continuations or braced values.
-         */
-        if (pendingPtr != NULL) {
-            const char *newline = memchr(buf, '\n', (size_t)n);
-
-            if (newline != NULL) {
-                ssize_t     consumed = (ssize_t)(newline - buf) + 1;
-                Tcl_DString tail;
-
-                Tcl_DStringInit(&tail);
-                Tcl_DStringAppend(&tail, buf + consumed, (TCL_SIZE_T)(n - consumed));
-                Tcl_DStringAppend(&tail, pendingPtr->string, pendingPtr->length);
-                Tcl_DStringSetLength(pendingPtr, 0);
-                Tcl_DStringAppend(pendingPtr, tail.string, tail.length);
-                Tcl_DStringFree(&tail);
-                n = consumed;
-            }
-        }
-
-        {
-            TCL_SIZE_T readPos = dsPtr->length, writePos;
-
-            /*
-             * Normalize every CRLF, not just the last one in a socket read.
-             * A paste can contain several lines, and a CRLF can straddle
-             * reads. Tcl requires backslash immediately followed by newline
-             * for a continuation. Preserve bare carriage returns.
-             */
-            if (readPos > 0 && dsPtr->string[readPos - 1] == '\r') {
-                --readPos;
-            }
-            Tcl_DStringAppend(dsPtr, buf, (TCL_SIZE_T)n);
-            writePos = readPos;
-            while (readPos < dsPtr->length) {
-                if (dsPtr->string[readPos] == '\r'
-                    && readPos + 1 < dsPtr->length
-                    && dsPtr->string[readPos + 1] == '\n') {
-                    ++readPos;
+            inputPtr->state = INPUT_DATA;
+            if (inputPtr->verb == TN_DO && (c == TN_ECHO || c == TN_SGA)) {
+                if (c == TN_ECHO) {
+                    inputPtr->serverEcho = NS_TRUE;
                 }
-                dsPtr->string[writePos++] = dsPtr->string[readPos++];
+            } else if (inputPtr->verb == TN_DONT && c == TN_ECHO) {
+                inputPtr->serverEcho = NS_FALSE;
+            } else if (inputPtr->verb == TN_WILL || inputPtr->verb == TN_DO) {
+                reply[1] = inputPtr->verb == TN_WILL ? TN_DONT : TN_WONT;
+                if (!SendBytes(sock, (const char *)reply, sizeof(reply))) {
+                    goto done;
+                }
             }
-            Tcl_DStringSetLength(dsPtr, writePos);
+            continue;
         }
-        result = NS_TRUE;
+        case INPUT_SUBNEG:
+            if (c == TN_IAC) {
+                inputPtr->state = INPUT_SUBNEG_IAC;
+            }
+            continue;
+        case INPUT_SUBNEG_IAC:
+            inputPtr->state = c == TN_SE ? INPUT_DATA : INPUT_SUBNEG;
+            continue;
+        default:
+            if (c == TN_IAC) {
+                inputPtr->state = INPUT_IAC;
+                continue;
+            }
+            break;
+        }
+        if (inputPtr->afterCR) {
+            inputPtr->afterCR = NS_FALSE;
+            if (c == '\n' || c == '\0') {
+                continue;
+            }
+        }
+        visible = inputPtr->serverEcho && echo;
+        if (c == '\r' || c == '\n') {
+            inputPtr->afterCR = c == '\r';
+            Tcl_DStringAppend(dsPtr, "\n", 1);
+            /* Advance after a hidden password as well. */
+            if (inputPtr->serverEcho) {
+                Tcl_DStringAppend(&output, "\r\n", 2);
+            }
+            result = LINE_RECEIVED;
+            break;
+        } else if (c == '\4' && dsPtr->length == start) {
+            goto done;
+        } else if (c == '\3') {
+            if (inputPtr->serverEcho) {
+                Tcl_DStringAppend(&output, "^C\r\n", 4);
+            }
+            result = LINE_INTERRUPT;
+            break;
+        } else if (c == '\b' || c == '\177') {
+            column -= EraseChar(dsPtr, start, promptLength, &output, visible);
+        } else if (c == '\25') {        /* Ctrl-U: erase line */
+            while (dsPtr->length > start) {
+                column -= EraseChar(dsPtr, start, promptLength, &output, visible);
+            }
+        } else if (c == '\27') {        /* Ctrl-W: erase word */
+            while (dsPtr->length > start
+                   && (dsPtr->string[dsPtr->length - 1] == ' '
+                       || dsPtr->string[dsPtr->length - 1] == '\t')) {
+                column -= EraseChar(dsPtr, start, promptLength, &output, visible);
+            }
+            while (dsPtr->length > start
+                   && dsPtr->string[dsPtr->length - 1] != ' '
+                   && dsPtr->string[dsPtr->length - 1] != '\t') {
+                column -= EraseChar(dsPtr, start, promptLength, &output, visible);
+            }
+        } else if (c == '\t' || c >= ' ') {
+            char byte = (char)c;
 
-    } while (buf[n-1] != '\n');
+            Tcl_DStringAppend(dsPtr, &byte, 1);
+            if (visible) {
+                if (c == '\t') {
+                    size_t spaces = 8u - column % 8u;
 
- bail:
-    if (!echo) {
-        (void)ns_send(sock, (const void*)wont_echo, 3u, 0);
-        (void)ns_send(sock, (const void*)do_echo, 3u, 0);
-        (void)ns_recv(sock, buf, sizeof(buf), 0); /* flush client ack thingies */
+                    while (spaces-- > 0u) {
+                        Tcl_DStringAppend(&output, " ", 1);
+                    }
+                } else {
+                    Tcl_DStringAppend(&output, &byte, 1);
+                    if (c == TN_IAC) {
+                        Tcl_DStringAppend(&output, &byte, 1);
+                    }
+                }
+            }
+            if (c == '\t') {
+                column += 8u - column % 8u;
+            } else if ((c & 0xc0u) != 0x80u) {
+                ++column;
+            }
+        }
     }
+ done:
+    if (result != LINE_CLOSED && !SendBytes(sock, output.string, (size_t)output.length)) {
+        result = LINE_CLOSED;
+    }
+    Tcl_DStringFree(&output);
     return result;
 }
 
@@ -870,7 +965,7 @@ GetLine(NS_SOCKET sock, const char *prompt, Tcl_DString *dsPtr, bool echo, Tcl_D
  */
 
 static bool
-Login(const Sess *sessPtr, Tcl_DString *unameDSPtr)
+Login(const Sess *sessPtr, Tcl_DString *unameDSPtr, Input *inputPtr)
 {
     Tcl_DString uds, pds, msgDs;
     const char *user = NULL;
@@ -880,8 +975,8 @@ Login(const Sess *sessPtr, Tcl_DString *unameDSPtr)
 
     Tcl_DStringInit(&uds);
     Tcl_DStringInit(&pds);
-    if (GetLine(sessPtr->sock, "login: ", &uds, NS_TRUE, NULL)
-        && GetLine(sessPtr->sock, "Password: ", &pds, sessPtr->modPtr->echo, NULL)
+    if (GetLine(sessPtr->sock, "login: ", &uds, NS_TRUE, inputPtr) == LINE_RECEIVED
+        && GetLine(sessPtr->sock, "Password: ", &pds, sessPtr->modPtr->echo, inputPtr) == LINE_RECEIVED
         ) {
         const char *pass;
         bool        nscpUserLookup = NS_FALSE;

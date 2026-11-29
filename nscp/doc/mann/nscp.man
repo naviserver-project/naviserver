@@ -242,6 +242,33 @@ The session will then prompt for a password:
 [list_end]
 
 
+[para]
+The supported interactive clients are Telnet clients, or clients that implement
+Telnet option negotiation. The server sends Telnet ECHO and SUPPRESS-GO-AHEAD
+negotiation bytes before the login prompt and negotiates remote echo and
+character-at-a-time input. No manual echo configuration is required with a
+compatible Telnet client, such as Telnet on macOS.
+Typed characters appear immediately. When several commands are pasted, each
+line appears once beside its prompt, followed by its result. Backslash
+continuations and other incomplete Tcl commands use a continuation prompt
+until the command is complete.
+
+[para]
+Backspace and Delete erase the preceding character, Ctrl-W erases the preceding
+word, and Ctrl-U erases the current physical line. Ctrl-C cancels the entire
+incomplete command and returns to the command prompt. These editing keys cannot
+erase an earlier continuation line. Ctrl-D at the start of a line closes the
+connection. Password input remains hidden unless [option echopasswd] is enabled.
+
+[para]
+Raw TCP clients, such as [cmd nc], are not supported as interactive console
+clients. They receive the initial Telnet negotiation bytes as raw data, which
+may appear as unwanted characters. If remote echo is not accepted, the server
+does not echo command input. Commands still receive separate results, but local
+terminal echo may display the whole paste before those results; the interleaved
+command, prompt, and result display requires Telnet echo negotiation. There is
+no configuration option to disable the initial Telnet negotiation.
+
 [section {Useful Commands}]
 
 When connected via the control port, you might the find the
