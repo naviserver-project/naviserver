@@ -1101,8 +1101,8 @@ Login(const Sess *sessPtr, Tcl_DString *unameDSPtr, Input *inputPtr)
         Ns_Log(Notice, "nscp: %s logged in", user);
         Tcl_DStringAppend(unameDSPtr, user, TCL_INDEX_NONE);
         Ns_DStringPrintf(&msgDs,
-            "\nWelcome to %s running at %s (pid %d)\n"
-            "%s/%s for %s built on %s\nTag: %s\n",
+            "\r\nWelcome to %s running at %s (pid %d)\r\n"
+            "%s/%s for %s built on %s\r\nTag: %s\r\n",
             sessPtr->modPtr->server,
             Ns_InfoNameOfExecutable(), Ns_InfoPid(),
             Ns_InfoServerName(), Ns_InfoServerVersion(),
