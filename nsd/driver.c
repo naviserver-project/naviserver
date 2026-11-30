@@ -457,10 +457,9 @@ static void AsyncWriterFdCachePut(AsyncWriterFdCache *cachePtr, AsyncWriterFd *f
 static void AsyncWriterFdCacheRemember(AsyncWriterFdCache *cachePtr, AsyncWriterFd *fdPtr,
                                       AsyncWriterFd *candidate)
     NS_GNUC_NONNULL(1);
-static void AsyncWriterBatchFlush(AsyncWriter *writerPtr, SpoolerQueue *queuePtr,
-                                  int fd, const char *buffer, size_t *lengthPtr,
-                                  size_t *jobsPtr)
-    NS_GNUC_NONNULL(1,2,4,5,6);
+static void AsyncWriterBatchFlush(AsyncWriter *writerPtr, int fd,
+                                  const char *buffer, size_t *lengthPtr, size_t *jobsPtr)
+    NS_GNUC_NONNULL(1,3,4,5);
 static void AsyncWriterBatchThread(SpoolerQueue *queuePtr, AsyncWriter *writerPtr)
     NS_GNUC_NONNULL(1,2);
 static AsyncWriter *AsyncWriterGet(void);
@@ -12405,8 +12404,9 @@ AsyncWriterFdCacheRemember(AsyncWriterFdCache *cachePtr, AsyncWriterFd *fdPtr,
  *
  *      Write and clear a consumer-owned staging buffer before changing
  *      descriptors, reaching the batch limit, or acknowledging a drain.
- *      The caller owns the buffer and its counters. This function acquires
- *      no locks and must be called without the queue mutex.
+ *      The caller owns the buffer and its counters. This function must be
+ *      called without the queue mutex; active jobs use the writer's size_t
+ *      gauge, not the socket queue's int counter.
  *
  * Results:
  *      None. Write failures are reported directly to stderr by the write
@@ -12420,16 +12420,14 @@ AsyncWriterFdCacheRemember(AsyncWriterFdCache *cachePtr, AsyncWriterFd *fdPtr,
  *----------------------------------------------------------------------
  */
 static void
-AsyncWriterBatchFlush(AsyncWriter *writerPtr, SpoolerQueue *queuePtr,
-                      int fd, const char *buffer, size_t *lengthPtr,
-                      size_t *jobsPtr)
+AsyncWriterBatchFlush(AsyncWriter *writerPtr, int fd,
+                      const char *buffer, size_t *lengthPtr, size_t *jobsPtr)
 {
     if (*jobsPtr > 0u) {
         (void)AsyncWriteSynchronous(fd, buffer, *lengthPtr);
         writerPtr->completedCount += *jobsPtr;
         Ns_AtomicUint64StoreRelease(&writerPtr->completed, writerPtr->completedCount);
         writerPtr->stats.writing -= *jobsPtr;
-        queuePtr->queuesize -= *jobsPtr;
         *lengthPtr = 0u;
         *jobsPtr = 0u;
     }
@@ -12529,7 +12527,6 @@ AsyncWriterBatchThread(SpoolerQueue *queuePtr, AsyncWriter *writerPtr)
             Push(listPtr, fifoPtr);
             listPtr = nextPtr;
             writerPtr->stats.writing++;
-            queuePtr->queuesize++;
         }
         while (fifoPtr != NULL) {
             AsyncWriteData *curPtr = fifoPtr;
@@ -12538,26 +12535,25 @@ AsyncWriterBatchThread(SpoolerQueue *queuePtr, AsyncWriter *writerPtr)
             if (jobs > 0u
                 && (fd != curPtr->fd
                     || curPtr->bufsize > writerPtr->batchsize - length)) {
-                AsyncWriterBatchFlush(writerPtr, queuePtr, fd, buffer, &length, &jobs);
+                AsyncWriterBatchFlush(writerPtr, fd, buffer, &length, &jobs);
             }
             if (curPtr->bufsize >= writerPtr->batchsize) {
                 (void)AsyncWriteSynchronous(curPtr->fd, curPtr->data, curPtr->bufsize);
                 Ns_AtomicUint64StoreRelease(&writerPtr->completed, ++writerPtr->completedCount);
                 writerPtr->stats.writing--;
-                queuePtr->queuesize--;
             } else {
                 fd = curPtr->fd;
                 memcpy(buffer + length, curPtr->data, curPtr->bufsize);
                 length += curPtr->bufsize;
                 jobs++;
                 if (length == writerPtr->batchsize) {
-                    AsyncWriterBatchFlush(writerPtr, queuePtr, fd, buffer, &length, &jobs);
+                    AsyncWriterBatchFlush(writerPtr, fd, buffer, &length, &jobs);
                 }
             }
             AsyncWriterRelease(curPtr);
         }
         if (jobs > 0u) {
-            AsyncWriterBatchFlush(writerPtr, queuePtr, fd, buffer, &length, &jobs);
+            AsyncWriterBatchFlush(writerPtr, fd, buffer, &length, &jobs);
         }
         if (stopped) {
             Ns_MutexLock(&queuePtr->lock);
