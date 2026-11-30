@@ -1,6 +1,9 @@
 # -*- Tcl -*-
 # Child-server runner, helpers and scenarios for async-log.test.
 # Only public Tcl and NaviServer commands are used; no compiler is required.
+# This file is sourced independently by each child interpreter.
+if {$::tcl_version < 8.6} {package require try}
+
 namespace eval ::asyncLogTest {
     variable sequence 0
     variable fds {}
