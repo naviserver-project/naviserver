@@ -391,6 +391,11 @@ a:hover {
    font-size: 1.3em;
 }
 
+/* Markdown documents use a conventional heading hierarchy. */
+.doctools.ns-markdown h1 { font-size: 2em; }
+.doctools.ns-markdown h2 { font-size: 1.5em; }
+.doctools.ns-markdown h3 { font-size: 1.2em; }
+
 /* Table Adjustments */
 table {
    width: 100% !important;

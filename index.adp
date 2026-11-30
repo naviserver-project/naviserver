@@ -373,6 +373,7 @@ try {
     <ul>
       <li>Replace this placeholder page with your custom content by configuring the appropriate directory.</li>
       <li>Review our <a href="doc/toc.html">Documentation</a> for complete setup instructions and feature details.</li>
+      <li>Read the <a href="doc/README.md">NaviServer README</a> and <a href="doc/NEWS.md">release notes</a>.</li>
        <li><%= [subst $nsstatsText] %></li>
     </ul>
 

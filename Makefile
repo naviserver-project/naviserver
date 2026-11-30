@@ -190,6 +190,10 @@ install-config: configs $(DESTDIR)$(NAVISERVER)/pages $(DESTDIR)$(NAVISERVER)/co
 	@for i in index.adp install-from-repository.tcl; do \
 		$(INSTALL_DATA) $$i $(DESTDIR)$(NAVISERVER)/pages/; \
 	done
+	@$(MKDIR) $(DESTDIR)$(NAVISERVER)/pages/doc
+	@for i in README.md NEWS.md; do \
+		$(INSTALL_DATA) $$i $(DESTDIR)$(NAVISERVER)/pages/doc/; \
+	done
 	$(INSTALL_SH) install-sh $(DESTDIR)$(INSTBIN)/
 
 install-certificates: $(EXTRA_INSTALL_CERT_REQ) ca-bundle.crt $(DESTDIR)$(NAVISERVER)/certificates $(DESTDIR)$(NAVISERVER)/invalid-certificates

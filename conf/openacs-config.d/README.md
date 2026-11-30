@@ -68,6 +68,14 @@ Enable example (in a setup file or config fragment):
 set servermodules {nscgi websocket}
 ```
 
+### 4) Installed-module detection
+
+`nsmarkdown` is loaded automatically when `nsmarkdown.so` is a readable file
+in `[ns_info bindir]`, following the same approach as `nsd-config`.
+It does not need an entry in `servermodules`. If the binary is absent,
+no module entry is registered. OpenACS retains its own documentation routes;
+the generic server configuration contains no Markdown-specific setup.
+
 ## Variables and Docker-style overrides
 
 The OpenACS sample config defines defaults in `00-bootstrap.tcl` and then
