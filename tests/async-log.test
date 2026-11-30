@@ -3,6 +3,9 @@
 package require tcltest 2.2
 namespace import -force ::tcltest::*
 ::tcltest::configure {*}$argv
+
+if {$::tcl_version < 8.6} {package require try}
+
 source [file join [file dirname [info script]] async-log-support.tcl]
 
 # Batching, flush deadlines and descriptor cache lifetime.
