@@ -229,17 +229,22 @@ typedef struct WriterSock {
  * Async writer definitions
  */
 
-/* Descriptor numbers and completion state have process lifetime, like the
- * writer. Reuse of a closed fd continues its sequence instead of invalidating
- * state observed by an already waiting producer.
+/* Descriptor entries have process lifetime, like the writer. Each records its
+ * last position in the FIFO stream under the queue mutex. Reusing a closed fd
+ * preserves the entry instead of invalidating a waiting producer's pointer.
  */
 typedef struct AsyncWriterFd {
     struct AsyncWriterFd *nextPtr;
     int                   fd;
-    uint64_t              submitted;  /* Protected by the queue mutex. */
-    char                  separation[128]; /* Separate producer/consumer counters. */
-    Ns_AtomicUint64       completed;  /* Published by the single consumer. */
+    uint64_t              submitted;  /* Last FIFO position, queue-mutex protected. */
 } AsyncWriterFd;
+
+/* Private to a submitting thread; descriptor entries themselves outlive it. */
+typedef struct AsyncWriterFdCache {
+    size_t          count;
+    size_t          mask;
+    AsyncWriterFd **entries;
+} AsyncWriterFdCache;
 
 typedef struct AsyncWriter {
     Ns_Mutex      lock;        /* Lock around writer queues */
@@ -248,16 +253,21 @@ typedef struct AsyncWriter {
     Ns_Time       flushinterval;
     AsyncWriterFd *fds[64];    /* Queue-mutex protected descriptor registry. */
     AsyncWriterFd *cachedFdPtr;
-    AsyncWriterFd *batchFdPtr; /* Consumer-only completion of a staged batch. */
-    uint64_t       batchSequence;
+    uint64_t       dequeued;   /* FIFO prefix detached under the queue mutex. */
     bool          drained;     /* Drain acknowledgement, protected by queue lock. */
     size_t        pauses;      /* Temporary drain owners, protected by queue lock. */
     Ns_AtomicUint32 drainRequested; /* Consumer control; no producer bookkeeping. */
 
     struct {
         size_t queued;         /* Async write jobs queued but not yet active. */
+        char   separation[128]; /* Isolate the producer and consumer gauges. */
         size_t writing;        /* Async write jobs currently active in the async writer thread. */
     } stats;
+    char          completionSeparation[128]; /* Keep consumer stores off queue state. */
+    uint64_t      completedCount; /* Single consumer's completed FIFO prefix. */
+    Ns_AtomicUint64 completed;    /* Published only after the I/O attempt finishes. */
+    char          completionTailSeparation[128];
+    uint64_t      fdPositions[1024]; /* Queue-mutex protected slots for low fds. */
 } AsyncWriter;
 
 /*
@@ -267,12 +277,7 @@ typedef struct AsyncWriteData {
     struct AsyncWriteData *nextPtr;
     char                  *data;
     int                    fd;
-    AsyncWriterFd         *fdPtr;
-    uint64_t               sequence;
-    Tcl_WideInt            nsent;
-    size_t                 size;
     size_t                 bufsize;
-    const char            *buf;
 } AsyncWriteData;
 
 /*
@@ -282,6 +287,10 @@ typedef struct AsyncWriteData {
  */
 static AsyncWriter *asyncWriterProtected = NULL;
 static Ns_AtomicUint32 asyncWriterReady;
+static Ns_Tls asyncWriterFdTls;
+#if defined(NS_THREAD_LOCAL)
+static NS_THREAD_LOCAL AsyncWriterFdCache *asyncWriterFdCachePtr;
+#endif
 
 
 #define DriverGetPort(drvPtr,n) (unsigned short)PTR2INT((drvPtr)->ports.data[(n)])
@@ -436,7 +445,17 @@ static Ns_ReturnCode AsyncWriteSynchronous(int fd, const char *buffer, size_t nb
     NS_GNUC_NONNULL(2);
 static void AsyncWriterRelease(AsyncWriteData *wdPtr)
     NS_GNUC_NONNULL(1);
-static AsyncWriterFd *AsyncWriterFdGet(AsyncWriter *writerPtr, int fd, bool create)
+static AsyncWriterFd *AsyncWriterFdNew(int fd);
+static AsyncWriterFd *AsyncWriterFdGet(AsyncWriter *writerPtr, int fd, AsyncWriterFd *candidate)
+    NS_GNUC_NONNULL(1);
+static AsyncWriterFdCache *AsyncWriterFdCacheGet(void);
+static void AsyncWriterFdCacheFree(void *arg);
+static AsyncWriterFd *AsyncWriterFdCacheFind(AsyncWriterFdCache *cachePtr, int fd)
+    NS_GNUC_NONNULL(1);
+static void AsyncWriterFdCachePut(AsyncWriterFdCache *cachePtr, AsyncWriterFd *fdPtr)
+    NS_GNUC_NONNULL(1,2);
+static void AsyncWriterFdCacheRemember(AsyncWriterFdCache *cachePtr, AsyncWriterFd *fdPtr,
+                                      AsyncWriterFd *candidate)
     NS_GNUC_NONNULL(1);
 static void AsyncWriterBatchFlush(AsyncWriter *writerPtr, SpoolerQueue *queuePtr,
                                   int fd, const char *buffer, size_t *lengthPtr,
@@ -11573,6 +11592,7 @@ NsAsyncWriterQueueEnable(void)
                 writerPtr->firstPtr = queuePtr;
                 writerPtr->drained = NS_TRUE;
                 Ns_AtomicUint32Init(&writerPtr->drainRequested, 0u);
+                Ns_AtomicUint64Init(&writerPtr->completed, 0u);
                 writerPtr->batchsize = (size_t)Ns_ConfigMemUnitRange(
                     NS_GLOBAL_CONFIG_PARAMETERS, "asynclogwriterbatchsize",
                     "0", 0, 0, 16 * 1024 * 1024);
@@ -11803,8 +11823,6 @@ NsAsyncWritePrepare(const char *buffer, size_t nbyte)
     writePtr->data[nbyte] = '\0';
 
     writePtr->fd      = NS_INVALID_FD;
-    writePtr->buf     = writePtr->data;
-    writePtr->size    = nbyte;
     writePtr->bufsize = nbyte;
 
     return writePtr;
@@ -11866,6 +11884,24 @@ NsAsyncWriteSubmit(int fd, void *preparedPtr, void **wakeTokenPtr)
         if (writerPtr != NULL) {
             SpoolerQueue *queuePtr;
             bool          trigger;
+            AsyncWriterFdCache *cachePtr = NULL;
+            AsyncWriterFd *fdPtr = NULL, *candidate = NULL;
+            uint64_t     *submittedPtr;
+            bool          cacheMiss = NS_FALSE;
+
+            /* Common log descriptors need one indexed store, with no TLS
+             * lookup or allocation. Larger numbers retain sparse storage.
+             * Only access the pointed-to position under the queue mutex.
+             */
+            if ((size_t)fd < sizeof(writerPtr->fdPositions) / sizeof(uint64_t)) {
+                submittedPtr = &writerPtr->fdPositions[fd];
+            } else {
+                cachePtr = AsyncWriterFdCacheGet();
+                fdPtr = AsyncWriterFdCacheFind(cachePtr, fd);
+                cacheMiss = fdPtr == NULL;
+                candidate = cacheMiss ? AsyncWriterFdNew(fd) : NULL;
+                submittedPtr = fdPtr != NULL ? &fdPtr->submitted : NULL;
+            }
 
             writePtr->fd = fd;
             queuePtr = writerPtr->firstPtr;
@@ -11874,18 +11910,19 @@ NsAsyncWriteSubmit(int fd, void *preparedPtr, void **wakeTokenPtr)
             Ns_MutexLock(&queuePtr->lock);
 
             if (!queuePtr->stopped) {
-                AsyncWriterFd *fdPtr = writerPtr->cachedFdPtr;
-
-                if (fdPtr == NULL || fdPtr->fd != fd) {
-                    fdPtr = AsyncWriterFdGet(writerPtr, fd, NS_TRUE);
+                if (submittedPtr == NULL) {
+                    fdPtr = AsyncWriterFdGet(writerPtr, fd, candidate);
+                    submittedPtr = &fdPtr->submitted;
                 }
-                writePtr->fdPtr = fdPtr;
-                writePtr->sequence = ++fdPtr->submitted;
+                /* Reuse the existing queued count instead of maintaining
+                 * another counter on every enqueue. The detached prefix
+                 * and this queue's position together identify the request.
+                 */
+                *submittedPtr = writerPtr->dequeued + ++writerPtr->stats.queued;
                 trigger = queuePtr->sockPtr == NULL;
 
                 writePtr->nextPtr = queuePtr->sockPtr;
                 queuePtr->sockPtr = writePtr;
-                writerPtr->stats.queued++;
 
                 if (trigger) {
                     /*
@@ -11896,23 +11933,34 @@ NsAsyncWriteSubmit(int fd, void *preparedPtr, void **wakeTokenPtr)
                 }
 
                 Ns_MutexUnlock(&queuePtr->lock);
+                if (cacheMiss) {
+                    AsyncWriterFdCacheRemember(cachePtr, fdPtr, candidate);
+                }
                 return NS_OK;
             }
 
             /*
              * Only older writes to this descriptor constrain fallback order.
-             * The consumer publishes progress without taking the queue lock.
+             * The single consumer completes a FIFO prefix and publishes its
+             * position without taking the queue lock. Comparing this fd's
+             * last submitted position with that prefix avoids per-fd atomics
+             * and still releases an unrelated destination immediately.
              * Short timed waits avoid a lost notification: descriptor progress
              * can advance before the global drain's final broadcast, and a
              * later write to a different descriptor can still be blocked.
              */
             {
-                AsyncWriterFd *fdPtr = AsyncWriterFdGet(writerPtr, fd, NS_FALSE);
-                uint64_t       target = fdPtr != NULL ? fdPtr->submitted : 0u;
+                uint64_t       target;
                 Ns_Time        timeout = {0, 0};
                 bool           haveTimeout = NS_FALSE;
 
-                while (fdPtr != NULL && Ns_AtomicUint64LoadAcquire(&fdPtr->completed) < target) {
+                if (cacheMiss) {
+                    fdPtr = AsyncWriterFdGet(writerPtr, fd, NULL);
+                    submittedPtr = fdPtr != NULL ? &fdPtr->submitted : NULL;
+                }
+                target = submittedPtr != NULL ? *submittedPtr : 0u;
+
+                while (Ns_AtomicUint64LoadAcquire(&writerPtr->completed) < target) {
                     Ns_Time now, wake;
 
                     Ns_GetTime(&now);
@@ -11923,7 +11971,16 @@ NsAsyncWriteSubmit(int fd, void *preparedPtr, void **wakeTokenPtr)
                         haveTimeout = NS_TRUE;
                     }
                     if (Ns_DiffTime(&now, &timeout, NULL) >= 0) {
+                        /* Completion may have advanced while this producer
+                         * was descheduled between the predicate and clock.
+                         */
+                        if (Ns_AtomicUint64LoadAcquire(&writerPtr->completed) >= target) {
+                            break;
+                        }
                         Ns_MutexUnlock(&queuePtr->lock);
+                        if (cacheMiss) {
+                            AsyncWriterFdCacheRemember(cachePtr, fdPtr, candidate);
+                        }
                         AsyncWriterRelease(writePtr);
                         ns_fprintf(stderr, "timeout waiting for async writer fd %d\n", fd);
                         errno = ETIMEDOUT;
@@ -11938,6 +11995,9 @@ NsAsyncWriteSubmit(int fd, void *preparedPtr, void **wakeTokenPtr)
                 }
             }
             Ns_MutexUnlock(&queuePtr->lock);
+            if (cacheMiss) {
+                AsyncWriterFdCacheRemember(cachePtr, fdPtr, candidate);
+            }
         }
 
         /*
@@ -12076,7 +12136,8 @@ AsyncWriterRelease(AsyncWriteData *wdPtr)
  *
  * Side effects:
  *      Initializes the readiness flag and any synchronization resources
- *      required by its atomic implementation.
+ *      required by its atomic implementation, and allocates the descriptor
+ *      cache TLS key with its thread-exit cleanup procedure.
  *
  *----------------------------------------------------------------------
  */
@@ -12084,6 +12145,7 @@ static bool
 AsyncWriterInit(void)
 {
     Ns_AtomicUint32Init(&asyncWriterReady, 0u);
+    Ns_TlsAlloc(&asyncWriterFdTls, AsyncWriterFdCacheFree);
 
     return NS_TRUE;
 }
@@ -12126,23 +12188,49 @@ AsyncWriterGet(void)
 /*
  *----------------------------------------------------------------------
  *
- * AsyncWriterFdGet --
+ * AsyncWriterFdNew --
  *
- *      Find the persistent completion state for a descriptor, creating it
- *      when requested. The caller must hold the existing queue mutex. The
- *      normal enqueue path caches its last descriptor to avoid a hash walk.
+ *      Prepare an unpublished descriptor entry before taking the queue lock.
  *
  * Results:
- *      The descriptor state, or NULL when absent and create is false.
+ *      A newly allocated entry with no submitted FIFO position.
  *
  * Side effects:
- *      May allocate and initialize one process-lifetime descriptor entry.
- *      No additional queue mutex acquisition is performed.
+ *      Allocates memory outside the queue mutex.
  *
  *----------------------------------------------------------------------
  */
 static AsyncWriterFd *
-AsyncWriterFdGet(AsyncWriter *writerPtr, int fd, bool create)
+AsyncWriterFdNew(int fd)
+{
+    AsyncWriterFd *fdPtr = ns_calloc(1u, sizeof(AsyncWriterFd));
+
+    fdPtr->fd = fd;
+    return fdPtr;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * AsyncWriterFdGet --
+ *
+ *      Find the process-lifetime entry under the existing queue mutex. If
+ *      absent, register the caller's already initialized candidate, if any.
+ *      Only cache misses enter this registry; the warm enqueue path uses a
+ *      thread-private cache. No allocation or atomic initialization occurs
+ *      while the queue mutex is held.
+ *
+ * Results:
+ *      The registered entry, or NULL when absent without a candidate.
+ *
+ * Side effects:
+ *      May register candidate and update the shared last-entry cache. The
+ *      caller disposes of an unused candidate after releasing the mutex.
+ *
+ *----------------------------------------------------------------------
+ */
+static AsyncWriterFd *
+AsyncWriterFdGet(AsyncWriter *writerPtr, int fd, AsyncWriterFd *candidate)
 {
     AsyncWriterFd *fdPtr = writerPtr->cachedFdPtr;
     size_t        bucket = (unsigned int)fd % 64u;
@@ -12153,10 +12241,8 @@ AsyncWriterFdGet(AsyncWriter *writerPtr, int fd, bool create)
                 break;
             }
         }
-        if (fdPtr == NULL && create) {
-            fdPtr = ns_calloc(1u, sizeof(AsyncWriterFd));
-            fdPtr->fd = fd;
-            Ns_AtomicUint64Init(&fdPtr->completed, 0u);
+        if (fdPtr == NULL && candidate != NULL) {
+            fdPtr = candidate;
             fdPtr->nextPtr = writerPtr->fds[bucket];
             writerPtr->fds[bucket] = fdPtr;
         }
@@ -12165,6 +12251,151 @@ AsyncWriterFdGet(AsyncWriter *writerPtr, int fd, bool create)
         }
     }
     return fdPtr;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * AsyncWriterFdCacheGet, AsyncWriterFdCacheFree --
+ *
+ *      Create/retrieve a thread-private descriptor cache, or release it at
+ *      thread exit. Native TLS avoids a library lookup on cache hits and
+ *      is cleared by the same cleanup callback. No pointer survives cleanup;
+ *      late TLS-cleanup logging can safely create a fresh cache.
+ *
+ * Results:
+ *      CacheGet returns the current thread's cache. CacheFree returns void.
+ *
+ * Side effects:
+ *      Allocate or release cache storage outside the queue mutex. Descriptor
+ *      entries are process-owned and are never freed by these functions.
+ *
+ *----------------------------------------------------------------------
+ */
+static AsyncWriterFdCache *
+AsyncWriterFdCacheGet(void)
+{
+#if defined(NS_THREAD_LOCAL)
+    AsyncWriterFdCache *cachePtr = asyncWriterFdCachePtr;
+#else
+    AsyncWriterFdCache *cachePtr = Ns_TlsGet(&asyncWriterFdTls);
+#endif
+
+    if (cachePtr == NULL) {
+        cachePtr = ns_calloc(1u, sizeof(AsyncWriterFdCache));
+        cachePtr->mask = 15u;
+        cachePtr->entries = ns_calloc(cachePtr->mask + 1u, sizeof(AsyncWriterFd *));
+        Ns_TlsSet(&asyncWriterFdTls, cachePtr);
+#if defined(NS_THREAD_LOCAL)
+        asyncWriterFdCachePtr = cachePtr;
+#endif
+    }
+    return cachePtr;
+}
+
+static void
+AsyncWriterFdCacheFree(void *arg)
+{
+    AsyncWriterFdCache *cachePtr = arg;
+
+#if defined(NS_THREAD_LOCAL)
+    if (asyncWriterFdCachePtr == cachePtr) {
+        asyncWriterFdCachePtr = NULL;
+    }
+#endif
+    ns_free(cachePtr->entries);
+    ns_free(cachePtr);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * AsyncWriterFdCacheFind, AsyncWriterFdCachePut --
+ *
+ *      Look up or insert an immutable descriptor entry in thread-private
+ *      open-addressed storage. Grow before reaching half occupancy so warm
+ *      lookups do not depend on the shared registry's bucket chains. Call
+ *      only outside the queue mutex. Slots cache stable pointers across fd
+ *      reuse; mutable sequence state remains protected by the queue mutex.
+ *
+ * Results:
+ *      CacheFind returns the entry or NULL; CachePut returns void.
+ *
+ * Side effects:
+ *      CachePut may grow and rehash the private table. No locks are acquired.
+ *
+ *----------------------------------------------------------------------
+ */
+static AsyncWriterFd *
+AsyncWriterFdCacheFind(AsyncWriterFdCache *cachePtr, int fd)
+{
+    size_t slot = ((unsigned int)fd ^ ((unsigned int)fd >> 6)) & cachePtr->mask;
+    AsyncWriterFd *fdPtr;
+
+    while ((fdPtr = cachePtr->entries[slot]) != NULL) {
+        if (fdPtr->fd == fd) {
+            break;
+        }
+        slot = (slot + 1u) & cachePtr->mask;
+    }
+    return fdPtr;
+}
+
+static void
+AsyncWriterFdCachePut(AsyncWriterFdCache *cachePtr, AsyncWriterFd *fdPtr)
+{
+    size_t slot;
+
+    if (cachePtr->count * 2u >= cachePtr->mask + 1u) {
+        size_t oldSize = cachePtr->mask + 1u;
+        AsyncWriterFd **oldEntries = cachePtr->entries;
+
+        cachePtr->mask = oldSize * 2u - 1u;
+        cachePtr->entries = ns_calloc(cachePtr->mask + 1u, sizeof(AsyncWriterFd *));
+        cachePtr->count = 0u;
+        for (size_t i = 0u; i < oldSize; i++) {
+            if (oldEntries[i] != NULL) {
+                AsyncWriterFdCachePut(cachePtr, oldEntries[i]);
+            }
+        }
+        ns_free(oldEntries);
+    }
+    slot = ((unsigned int)fdPtr->fd ^ ((unsigned int)fdPtr->fd >> 6)) & cachePtr->mask;
+    while (cachePtr->entries[slot] != NULL) {
+        slot = (slot + 1u) & cachePtr->mask;
+    }
+    cachePtr->entries[slot] = fdPtr;
+    cachePtr->count++;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * AsyncWriterFdCacheRemember --
+ *
+ *      Remember a resolved cache miss and dispose of a losing candidate.
+ *      Another producer may have registered that descriptor first. Called
+ *      after releasing the queue mutex, including the timeout/error path.
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      May grow the private cache or free an unpublished candidate.
+ *      Registered entries remain process-owned.
+ *
+ *----------------------------------------------------------------------
+ */
+static void
+AsyncWriterFdCacheRemember(AsyncWriterFdCache *cachePtr, AsyncWriterFd *fdPtr,
+                           AsyncWriterFd *candidate)
+{
+    if (candidate != NULL && candidate != fdPtr) {
+        ns_free(candidate);
+    }
+    if (fdPtr != NULL) {
+        AsyncWriterFdCachePut(cachePtr, fdPtr);
+    }
 }
 
 /*
@@ -12182,8 +12413,9 @@ AsyncWriterFdGet(AsyncWriter *writerPtr, int fd, bool create)
  *      helper, avoiding recursion through the logging subsystem.
  *
  * Side effects:
- *      Performs file I/O, updates active-job counters, and resets the
- *      supplied buffer length and job count, including on write failure.
+ *      Performs file I/O, publishes the completed FIFO prefix, updates
+ *      active-job counters, and resets the supplied buffer length and job
+ *      count, including on write failure.
  *
  *----------------------------------------------------------------------
  */
@@ -12194,7 +12426,8 @@ AsyncWriterBatchFlush(AsyncWriter *writerPtr, SpoolerQueue *queuePtr,
 {
     if (*jobsPtr > 0u) {
         (void)AsyncWriteSynchronous(fd, buffer, *lengthPtr);
-        Ns_AtomicUint64StoreRelease(&writerPtr->batchFdPtr->completed, writerPtr->batchSequence);
+        writerPtr->completedCount += *jobsPtr;
+        Ns_AtomicUint64StoreRelease(&writerPtr->completed, writerPtr->completedCount);
         writerPtr->stats.writing -= *jobsPtr;
         queuePtr->queuesize -= *jobsPtr;
         *lengthPtr = 0u;
@@ -12214,6 +12447,8 @@ AsyncWriterBatchFlush(AsyncWriter *writerPtr, SpoolerQueue *queuePtr,
  *
  *      A lifecycle-only atomic signal bypasses collection during a drain.
  *      Intermediate wakeups and timer expiration acquire no queue locks.
+ *      Completion advances only through a contiguous FIFO prefix; batches
+ *      must not combine a descriptor's records across intervening requests.
  *      Queue state is sampled while detaching under the queue mutex. In
  *      particular, shutdown can only end the loop after its sampled drain
  *      has completed and been acknowledged, never through a later unlocked
@@ -12282,6 +12517,7 @@ AsyncWriterBatchThread(SpoolerQueue *queuePtr, AsyncWriter *writerPtr)
         Ns_MutexLock(&queuePtr->lock);
         listPtr = queuePtr->sockPtr;
         queuePtr->sockPtr = NULL;
+        writerPtr->dequeued += writerPtr->stats.queued;
         writerPtr->stats.queued = 0u;
         stopped = queuePtr->stopped;
         shutdown = queuePtr->shutdown;
@@ -12305,15 +12541,13 @@ AsyncWriterBatchThread(SpoolerQueue *queuePtr, AsyncWriter *writerPtr)
                 AsyncWriterBatchFlush(writerPtr, queuePtr, fd, buffer, &length, &jobs);
             }
             if (curPtr->bufsize >= writerPtr->batchsize) {
-                (void)AsyncWriteSynchronous(curPtr->fd, curPtr->buf, curPtr->bufsize);
-                Ns_AtomicUint64StoreRelease(&curPtr->fdPtr->completed, curPtr->sequence);
+                (void)AsyncWriteSynchronous(curPtr->fd, curPtr->data, curPtr->bufsize);
+                Ns_AtomicUint64StoreRelease(&writerPtr->completed, ++writerPtr->completedCount);
                 writerPtr->stats.writing--;
                 queuePtr->queuesize--;
             } else {
                 fd = curPtr->fd;
-                writerPtr->batchFdPtr = curPtr->fdPtr;
-                writerPtr->batchSequence = curPtr->sequence;
-                memcpy(buffer + length, curPtr->buf, curPtr->bufsize);
+                memcpy(buffer + length, curPtr->data, curPtr->bufsize);
                 length += curPtr->bufsize;
                 jobs++;
                 if (length == writerPtr->batchsize) {

@@ -1,0 +1,73 @@
+# -*- Tcl -*-
+# Async log batching, descriptor lifetime, rotation and shutdown regressions.
+package require tcltest 2.2
+namespace import -force ::tcltest::*
+::tcltest::configure {*}$argv
+source [file join [file dirname [info script]] async-log-support.tcl]
+
+# Batching, flush deadlines and descriptor cache lifetime.
+foreach {mode size} {disabled 0 small 4 enabled 64kB} {
+    foreach {scenario description expected} {
+        order {binary data, size boundaries and interleaved destinations retain FIFO order} {1 1}
+        idle {a low-volume record is flushed without a subsequent submission} {1 1}
+        continuous {continuous arrivals do not postpone the fixed flush deadline} {1 1 1}
+        reuse {close drains queued data before repeated numeric descriptor reuse} {1 1}
+        shutdown-tail {permanent shutdown flushes the pending tail without an explicit close} {queued {shutdown-tail
+}}
+    } {
+        test async-log-batching-$mode-$scenario $description -constraints asyncLogChild \
+            -body [list ::asyncLogTest::run batching $scenario $size] -result $expected
+    }
+}
+
+foreach {mode size} {disabled 0 enabled 64kB} {
+    test async-log-batching-$mode-sparse-reuse {sparse descriptor positions survive close and numeric reuse} \
+        -constraints {asyncLogChild asyncLogSparse} \
+        -body [list ::asyncLogTest::run batching reuse $size 1023] -result {1 1}
+    test async-log-batching-$mode-thread-exit {native thread exit and sparse cache growth preserve submitted writes} \
+        -constraints {asyncLogChild asyncLogSparse} \
+        -body [list ::asyncLogTest::run batching thread-exit $size 1023] -result 1
+}
+
+foreach {tracking minimum extra} {direct 0 {} sparse 1023 asyncLogSparse} {
+    test async-log-batching-$tracking-enqueue-locks {cold and warm enqueue each take one queue lock} \
+        -constraints [concat asyncLogChild $extra] \
+        -body [list ::asyncLogTest::run batching enqueue-locks 64kB $minimum 3s false 60s] \
+        -result {128 128}
+}
+
+# Blocked writes, concurrent drains and synchronous fallback ordering.
+foreach {mode size} {disabled 0 enabled 64kB} {
+    foreach {tracking minimum extra} {direct 0 {} sparse 1023 asyncLogSparse} {
+        foreach {scenario description expected} {
+            close {close waits for a blocked consumer before descriptor reuse} {1 1 1 1}
+            overlap {overlapping closes wait for the same drain and admission resumes} {1 1 1}
+            order {synchronous fallback cannot overtake an older FIFO write} {1 1 1}
+            unrelated {a new unrelated destination writes before the global drain} {1 1 1}
+            completed {a previously completed destination does not wait for the global drain} {1 1 1}
+            released {own completion releases fallback while a later destination remains blocked} {1 1 1}
+            interleaved {fallback waits for the last queued occurrence of its destination} {1 1 1}
+            shutdown {close during permanent shutdown waits for the queued tail} {1 1 1}
+        } {
+            test async-log-lifecycle-$mode-$tracking-$scenario $description \
+                -constraints [concat asyncLogChild asyncLogFifo $extra] \
+                -body [list ::asyncLogTest::run lifecycle $scenario $size $minimum] \
+                -result $expected
+        }
+        test async-log-lifecycle-$mode-$tracking-timeout \
+            {a timeout keeps the descriptor open and rejects writes ahead of an incomplete drain} \
+            -constraints [concat asyncLogChild asyncLogFifo $extra] \
+            -body [list ::asyncLogTest::run lifecycle timeout $size $minimum 100ms] \
+            -result {1 1 1 1}
+    }
+}
+
+# HTTP access-log rotation and file switching.
+foreach scenario {explicit ordinary switch} {
+    test async-log-rotation-$scenario {HTTP access-log rotation drains pending records before descriptor reuse} \
+        -constraints {asyncLogChild asyncLogHttp} \
+        -body [list ::asyncLogTest::run rotation $scenario 64kB 0 3s true 500ms] \
+        -result {1 1 1 1}
+}
+
+cleanupTests
