@@ -29,7 +29,9 @@ if {0} {
         # under Linux (socket is not connected). Make sure, we trigger
         # a timeout as well.
         #
-        ns_log error "connect to a nonexistent address: $::errorCode, errorMsg $errorMsg"
+        # Connection failure is expected for this deliberately unreachable
+        # test target. Retain the diagnostic without reporting a test error.
+        ns_log debug "connect to a nonexistent address: $::errorCode, errorMsg $errorMsg"
         ns_sleep 5s
     } on ok {r} {
         ns_log notice "http_nonexistent.adp: REQUEST ends OK"
