@@ -150,6 +150,7 @@ foreach {number description script expected} [list \
         "error failed\r\nfailed\r\ntest:nscp 2> set x done\r\ndone\r\ntest:nscp 3> "] {
     test nscp-$number $description -constraints nscpLoaded -setup {
         set sock ""
+        set nscpExpectedErrorSeverity ""
         set sock [nscpOpenTestConnection]
         nscpReadUntil $sock "login: "
         nscpWrite $sock "\r\n"
@@ -159,6 +160,11 @@ foreach {number description script expected} [list \
         # Accept the server's initial WILL ECHO / WILL SGA offers.
         nscpWrite $sock [binary format H* fffd01fffd03]
     } -body {
+        if {$number eq "3.8"} {
+            # This command deliberately fails; keep the expected diagnostic
+            # out of the test log while still checking its console result.
+            set nscpExpectedErrorSeverity [ns_logctl severity error false]
+        }
         nscpWrite $sock $script
         if {$number eq "3.9"} {
             after 50
@@ -170,6 +176,9 @@ foreach {number description script expected} [list \
         set response
     } -cleanup {
         if {$sock ne "" && [ns_connchan exists $sock]} {ns_connchan close $sock}
+        if {$nscpExpectedErrorSeverity ne ""} {
+            ns_logctl severity error $nscpExpectedErrorSeverity
+        }
     } -result $expected
 }
 
