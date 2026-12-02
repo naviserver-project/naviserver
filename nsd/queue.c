@@ -874,6 +874,7 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
 
             if (logFullNotice) {
                 int idle, current;
+                const Ns_LogSeverity severity = poolPtr->wqueue.rejectoverrun ? Notice : Warning;
 
                 Ns_MutexLock(&poolPtr->threads.lock);
                 idle = poolPtr->threads.idle;
@@ -881,20 +882,20 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
                 Ns_MutexUnlock(&poolPtr->threads.lock);
 
                 if (suppressed > 0u) {
-                    Ns_Log(Notice,
+                    Ns_Log(severity,
                            "[%s pool %s] All available connections are used, waiting %d idle %d current %d"
-                           ", suppressed %" PRIu64 " repeated notices since last notice",
+                           ", suppressed %" PRIu64 " repeated pool-full events since last report",
                            poolPtr->servPtr->server,
-                           poolPtr->pool,
+                           NsPoolName(poolPtr->pool),
                            waiting,
                            idle,
                            current,
                            suppressed);
                 } else {
-                    Ns_Log(Notice,
+                    Ns_Log(severity,
                            "[%s pool %s] All available connections are used, waiting %d idle %d current %d",
                            poolPtr->servPtr->server,
-                           poolPtr->pool,
+                           NsPoolName(poolPtr->pool),
                            waiting,
                            idle,
                            current);
