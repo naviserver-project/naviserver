@@ -348,7 +348,10 @@ to a normalized JSON-compatible representation.
 [opt_def -pretty]
 [para] Pretty-print JSON output using newlines and indentation.  This option
 affects only JSON containers (objects and arrays).  Empty containers are still
-rendered in compact form as [term "{}"] and [term {[]}].
+rendered in compact form as [term "{}"] and [term {[]}]. Arrays containing
+only scalar values pack multiple elements per line, wrapping between elements
+at a target width of 80 bytes, including indentation and escaped JSON text.
+Individual scalar values are never split and may exceed this width.
 
 [list_end]
 

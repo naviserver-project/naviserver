@@ -4803,6 +4803,52 @@ JsonEmitContainerFromTriples(Tcl_Interp *interp, Tcl_Obj *triplesObj, bool isObj
         }
     }
 
+    if (pretty && !isObject && !prettyMultiLine) {
+        Tcl_DString value;
+        TCL_SIZE_T column = 0, pos = dsPtr->length;
+        bool wrapped = NS_FALSE;
+
+        /* Count the existing prefix, including indentation and object keys. */
+        while (pos > 0 && dsPtr->string[pos - 1] != '\n') {
+            --pos;
+            ++column;
+        }
+        Tcl_DStringInit(&value);
+        Tcl_DStringAppend(dsPtr, "[", 1);
+        ++column;
+        for (i = 0; i < oc; i += 3) {
+            Tcl_DStringSetLength(&value, 0);
+            if (JsonEmitValueFromTriple(interp, ov[i + 1], ov[i + 2],
+                                        validateNumbers, depth + 1, pretty, &value) != TCL_OK) {
+                Tcl_DStringFree(&value);
+                return TCL_ERROR;
+            }
+            if (i > 0) {
+                Tcl_DStringAppend(dsPtr, ",", 1);
+                ++column;
+            }
+            /* Reserve one byte for the following comma or closing bracket.
+             * Individual scalar values are never split, even above 80 bytes.
+             */
+            if (column + (i > 0 ? 1 : 0) + value.length + 1 > 80) {
+                JsonPrettyIndent(dsPtr, depth + 1);
+                column = (depth + 1) * 2;
+                wrapped = NS_TRUE;
+            } else if (i > 0) {
+                Tcl_DStringAppend(dsPtr, " ", 1);
+                ++column;
+            }
+            Tcl_DStringAppend(dsPtr, value.string, value.length);
+            column += value.length;
+        }
+        Tcl_DStringFree(&value);
+        if (wrapped) {
+            JsonPrettyIndent(dsPtr, depth);
+        }
+        Tcl_DStringAppend(dsPtr, "]", 1);
+        return TCL_OK;
+    }
+
     Tcl_DStringAppend(dsPtr, isObject ? "{" : "[", 1);
     if (pretty && oc > 0) {
         if (prettyMultiLine) {
@@ -4973,7 +5019,7 @@ JsonObjectPrettySingleLine(Tcl_Interp *interp, TCL_SIZE_T oc, Tcl_Obj **ov)
  *
  *      As a first approximation, arrays are rendered without line breaks
  *      when all elements are scalar values (string, number, boolean, or
- *      null).  Arrays containing nested objects or arrays are rendered
+ *      null), subject to the emitter's 80-byte line target.  Arrays containing nested objects or arrays are rendered
  *      across multiple lines.
  *
  *      The input is the VALUE part of an array in triples form, i.e. an

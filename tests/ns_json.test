@@ -1541,6 +1541,52 @@ test ns_json-pretty-1.1 {ns_json value -pretty formats nested containers; empty 
 } -result {1 1 1 1 1 1 1}
 
 
+test ns_json-pretty-1.2 {scalar arrays pack rows and preserve their values} -body {
+    set triples {}
+    for {set i 0} {$i < 96} {incr i} {
+        lappend triples $i number $i
+    }
+    set compact [ns_json value -type array $triples]
+    set pretty [ns_json value -pretty -type array $triples]
+    set max 0
+    foreach line [split $pretty \n] {
+        set max [expr {max($max, [string bytelength $line])}]
+    }
+    list [expr {$max <= 80}] \
+        [expr {[llength [split $pretty \n]] < 10}] \
+        [expr {[ns_json parse -output tclvalue $pretty] eq [ns_json parse -output tclvalue $compact]}] \
+        [expr {[string first \n $compact] == -1}]
+} -result {1 1 1 1}
+
+test ns_json-pretty-1.3 {exact width boundary and indivisible long strings} -body {
+    set result {}
+    foreach size {76 77 100} {
+        set value [string repeat x $size]
+        set json [ns_json value -pretty -type array [list 0 string $value]]
+        lappend result [llength [split $json \n]] \
+            [expr {[ns_json parse -output tclvalue $json] eq [list $value]}]
+    }
+    set result
+} -result {1 1 3 1 3 1}
+
+test ns_json-pretty-1.4 {nested scalar arrays count escaped strings and the object prefix} -body {
+    set values [list [string repeat "\"\\\n" 8] hello true {} 1e2]
+    set array {}
+    foreach type {string string boolean null number} value $values {
+        lappend array [expr {[llength $array] / 3}] $type $value
+    }
+    set triples [list longArrayKey array $array other number 1]
+    set json [ns_json value -pretty -type object $triples]
+    set max 0
+    foreach line [split $json \n] {
+        set max [expr {max($max, [string bytelength $line])}]
+    }
+    list [expr {$max <= 80}] \
+        [expr {[ns_json parse -output tclvalue $json] eq \
+                   [ns_json parse -output tclvalue [ns_json value -type object $triples]]}]
+} -result {1 1}
+
+
 #######################################################################################
 # ns_json parse -top any|container
 #######################################################################################
