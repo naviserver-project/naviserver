@@ -1550,7 +1550,7 @@ test ns_json-pretty-1.2 {scalar arrays pack rows and preserve their values} -bod
     set pretty [ns_json value -pretty -type array $triples]
     set max 0
     foreach line [split $pretty \n] {
-        set max [expr {max($max, [string bytelength $line])}]
+        set max [expr {max($max, [string length $line])}]
     }
     list [expr {$max <= 80}] \
         [expr {[llength [split $pretty \n]] < 10}] \
@@ -1579,7 +1579,7 @@ test ns_json-pretty-1.4 {nested scalar arrays count escaped strings and the obje
     set json [ns_json value -pretty -type object $triples]
     set max 0
     foreach line [split $json \n] {
-        set max [expr {max($max, [string bytelength $line])}]
+        set max [expr {max($max, [string length $line])}]
     }
     list [expr {$max <= 80}] \
         [expr {[ns_json parse -output tclvalue $json] eq \
