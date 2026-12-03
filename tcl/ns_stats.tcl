@@ -48,7 +48,8 @@ proc ::ns::stats::linuxBackupSnapshot {archivePrefix {procRoot /proc}} {
     set result [dict create configured [expr {$archivePrefix ne ""}] available false \
                     active false processCount 0 blockedCount 0]
     if {$archivePrefix eq "" || ![string equal -nocase Linux $::tcl_platform(os)]
-        || ![string match {/*} $archivePrefix] || ![file isdirectory $procRoot]} {
+        || ![string match {/*} $archivePrefix] || ![string match {/*} $procRoot]
+        || ![file isdirectory $procRoot]} {
         return $result
     }
     dict set result available true
@@ -851,7 +852,8 @@ proc ::ns::stats::defineClass {name args} {
         dict set result linuxNetwork $linuxNetwork
         dict set result availability linuxNetwork [expr {$linuxNetwork ne ""}]
         set backupPrefix [ns_config ns/stats backupArchivePrefix {}]
-        if {[catch {::ns::stats::linuxBackupSnapshot $backupPrefix} backup]} {
+        set backupProcRoot [ns_config ns/stats backupProcRoot /proc]
+        if {[catch {::ns::stats::linuxBackupSnapshot $backupPrefix $backupProcRoot} backup]} {
             set backup [dict create configured [expr {$backupPrefix ne ""}] \
                             available false active false processCount 0 blockedCount 0]
         }
