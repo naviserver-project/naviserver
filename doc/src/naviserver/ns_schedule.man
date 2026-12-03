@@ -211,15 +211,40 @@ scheduled jobs.
 
 [example_begin]
 ns_section ns/parameters {
-     # Number of scheduled jobs processed by a scheduler thread before
+    # Number of scheduled jobs processed by a scheduler thread before
     # the thread exits and is replaced.  A value of 0 disables automatic
     # scheduler-thread recycling.
+    # Retain two reusable workers; concurrent overflow uses one-shot threads.
+    ns_param schedthreads 2
     ns_param schedsperthread 1000
  
     # Log scheduled jobs that run longer than this duration.
     ns_param schedlogminduration 2s
  }
 [example_end]
+
+[para]
+Threaded callbacks share scheduler workers; [option -thread] does not require
+a fresh operating-system thread for each invocation. The first threaded dispatch
+starts [const schedthreads] retained workers (default 2). Idle retained workers
+wait for subsequent callbacks. When all are occupied or reserved for queued
+callbacks, additional workers run one callback and exit. There is no concurrency
+limit imposed by [const schedthreads]. A value of 0 uses only one-shot workers: each worker executes exactly one
+callback and then exits, regardless of [const schedsperthread].
+Set [const schedthreads] to -1 for the previous unlimited-retention behavior:
+workers grow on demand, all remain reusable while idle, and replacements are
+created only when further work needs them. There is no idle timeout.
+Retained workers are replaced after [const schedsperthread] executions; 0 disables
+this recycling. All workers terminate during scheduler shutdown.
+
+[para]
+Setting [const schedthreads] to 0 is equivalent to using [const schedthreads] -1
+with [const schedsperthread] 1: workers are created on demand, execute one
+callback, and exit without maintaining idle replacements. The explicit 0 setting
+provides a convenient shorthand independent of [const schedsperthread]. With a
+positive [const schedthreads] value and [const schedsperthread] 1, each worker
+also exits after one callback, but retained workers are immediately replaced to
+maintain the configured capacity.
 
 [para]
 These configuration parameters provide the defaults used by the scheduling
@@ -248,6 +273,6 @@ script as returned by the ns_schedule* commands.
 
 [see_also admin-config-params nsd ns_job ns_log ns_time]
 [keywords "global built-in" background "scheduled procedures" \
-   schedsperthread schedlogminduration]
+   schedthreads schedsperthread schedlogminduration]
 
 [manpage_end]

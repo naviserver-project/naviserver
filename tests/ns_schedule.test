@@ -223,7 +223,7 @@ test ns_schedule-4.3 {cancelling a paused event frees it and reports success} -s
 } -cleanup {ns_unschedule_proc $id} -result {1 1 0}
 
 
-test ns_schedule-5.1 {worker backlog is visible and queue delay is separate from callback runtime} -setup {
+test ns_schedule-5.1 {concurrent workers are visible and queue timing is separate from callback runtime} -setup {
     nsv_set schedPhases starts 0
     nsv_set schedPhases done 0
     nsv_set schedPhases release 0
@@ -240,7 +240,7 @@ test ns_schedule-5.1 {worker backlog is visible and queue delay is separate from
         }]
     }
     set deadline [expr {[clock milliseconds] + 5000}]
-    while {![nsv_get schedPhases starts] && [clock milliseconds] < $deadline} {ns_sleep 10ms}
+    while {[nsv_get schedPhases starts] < $jobs && [clock milliseconds] < $deadline} {ns_sleep 10ms}
     set during [ns_info scheduler]
     ns_sleep 200ms
     nsv_set schedPhases release 1
@@ -248,10 +248,10 @@ test ns_schedule-5.1 {worker backlog is visible and queue delay is separate from
     while {[dict get [ns_info scheduler] threadedCallbacks count] < [dict get $before threadedCallbacks count] + $jobs
            && [clock milliseconds] < $deadline} {ns_sleep 10ms}
     set after [ns_info scheduler]
-    list [expr {[dict get $during queues waitingWorkers] > 0}] \
+    list [expr {[dict get $during workers running] >= $jobs}] \
         [expr {[dict get $during workers running] > 0}] \
         [expr {[dict get $during workers current] == [dict get $during workers idle] + [dict get $during workers running]}] \
-        [expr {[dict get $after workerQueueDelay over100ms] > [dict get $before workerQueueDelay over100ms]}] \
+        [expr {[dict get $after workerQueueDelay count] >= [dict get $before workerQueueDelay count] + $jobs}] \
         [expr {[dict get $after threadedCallbacks over100ms] >= [dict get $before threadedCallbacks over100ms] + $jobs}] \
         [expr {[nsv_get schedPhases done] == $jobs}] \
         [expr {[dict get $after queues peakWaitingWorkers] >= [dict get $during queues waitingWorkers]}]

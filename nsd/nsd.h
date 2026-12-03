@@ -230,6 +230,7 @@ struct nsconf {
     struct {
         Ns_Time maxelapsed;
         int jobsperthread;
+        int threads;
     } sched;
 
 #ifdef _WIN32

@@ -366,6 +366,7 @@ ns_section ns/parameters {
     # ns_param joblogminduration    1s      ;# default: 1s; log only jobs longer than this
     #
 
+    ns_param     schedthreads       2        ;# retained workers; 0: one-shot, -1: unlimited (previous behavior)
     ns_param schedsperthread      100       ;# default: 0 (no auto restart); number of
     #                                        # scheduled jobs per thread before restart;
 

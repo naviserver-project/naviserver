@@ -134,6 +134,7 @@ NsConfUpdate(void)
     /*
      * sched.c
      */
+    nsconf.sched.threads = Ns_ConfigIntRange(section, "schedthreads", 2, -1, INT_MAX);
     nsconf.sched.jobsperthread = Ns_ConfigIntRange(section, "schedsperthread", 0, 0, INT_MAX);
     Ns_ConfigTimeUnitRange(section, "schedlogminduration", "2s",
                            /* min sec */1, /* min usec */ 0, LONG_MAX, 0,

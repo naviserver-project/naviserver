@@ -825,10 +825,15 @@ set ::ns_configdoc::data {
                 default {2s}
                 desc {Log scheduled jobs that run longer than this}
             }
+            schedthreads {
+                type integer
+                default 2
+                desc {Number of reusable scheduler workers retained after first threaded dispatch; excess concurrent callbacks use one-shot workers. A value of 0 uses only one-shot workers, each exiting after one callback; a value of -1 preserves the previous unlimited-retention behavior. Setting schedthreads to 0 is equivalent to schedthreads -1 with schedsperthread 1}
+            }
             schedsperthread {
                 type integer
                 default 0
-                desc {Number of scheduled jobs processed by a scheduler thread before it exits}
+                desc {Number of scheduled jobs processed by a retained scheduler worker before replacement; zero disables automatic recycling. Temporary overflow workers always exit after one job}
             }
             shutdowntimeout {
                 type time

@@ -329,8 +329,11 @@ IDs are -1. The timing dictionaries are:
 
 The top-level [const workers] dictionary contains current, idle, running and
 peak worker counts. Idle includes a newly reserved worker that has not started
-yet; running is current minus idle. Workers grow dynamically, rather than being
-limited by a configured maximum. Jobs can still wait for worker availability.
+yet; running is current minus idle. It also reports [const retained] reusable
+workers, [const temporary] one-shot overflow workers, and [const configured]
+retained worker capacity (the [const schedthreads] setting; -1 means unlimited). Total concurrency
+can exceed this capacity; overflow workers exit after one callback. Dispatched
+jobs can briefly wait for worker startup or scheduling.
 The [const queues] dictionary contains scheduled (future heap entries),
 waitingWorkers (dispatched but not yet picked up) and peakWaitingWorkers.
 Counts are a current snapshot under the scheduler mutex; peaks and timings

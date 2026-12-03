@@ -67,6 +67,7 @@ typedef struct Event {
  */
 
 static Ns_ThreadProc SchedThread;       /* Detached event firing thread. */
+static void StartWorkers(void);        /* Called with scheduler lock held. */
 static Ns_ThreadProc EventThread;       /* Proc for NS_SCHED_THREAD events. */
 static Event *DeQueueEvent(int k);      /* Remove event from heap. */
 static void FreeEvent(Event *ePtr)      /* Free completed or cancelled event. */
@@ -93,6 +94,12 @@ static int maxqueue = 0;            /* Max queue events (dynamically re-sized). 
 
 static int nThreads = 0;            /* Total number of running threads */
 static int nIdleThreads = 0;        /* Number of idle/reserved worker threads */
+static int nRetainedThreads = 0;
+static uintptr_t nextWorkerId = 0;
+typedef struct {
+    uintptr_t id;
+    bool retained;
+} Worker;
 static int nWorkerQueue = 0;        /* Dispatched events awaiting a worker. */
 static int peakWorkerQueue = 0, peakWorkers = 0;
 
@@ -241,6 +248,9 @@ NsGetSchedulerStats(Tcl_Interp *interp)
         SCHED_COUNT(workers, "idle", nIdleThreads);
         SCHED_COUNT(workers, "running", nThreads - nIdleThreads);
         SCHED_COUNT(workers, "peak", peakWorkers);
+        SCHED_COUNT(workers, "retained", nRetainedThreads);
+        SCHED_COUNT(workers, "temporary", nThreads - nRetainedThreads);
+        SCHED_COUNT(workers, "configured", nsconf.sched.threads);
         SCHED_COUNT(queues, "scheduled", nqueue);
         SCHED_COUNT(queues, "waitingWorkers", nWorkerQueue);
         SCHED_COUNT(queues, "peakWaitingWorkers", peakWorkerQueue);
@@ -1025,6 +1035,53 @@ DeQueueEvent(int k)
 /*
  *----------------------------------------------------------------------
  *
+ * StartWorkers --
+ *
+ *      Ensure retained worker capacity and start one-shot overflow workers
+ *      for queued callbacks not covered by idle or starting workers. Called
+ *      with the scheduler lock held, on threaded dispatch or worker exit.
+ *      Does not create workers while shutdown is pending.
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Creates detached scheduler workers and reserves their idle counts
+ *      before releasing the lock. Retained workers start on the first
+ *      threaded dispatch and are replaced when their job limit is reached.
+ *      With unlimited retention, workers grow on demand and are not
+ *      replaced until more work arrives. Updates worker counts and the
+ *      process-lifetime worker peak.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+StartWorkers(void)
+{
+    while (!shutdownPending
+           && (nRetainedThreads < nsconf.sched.threads || nWorkerQueue > nIdleThreads)) {
+        Worker *worker = ns_malloc(sizeof(Worker));
+
+        worker->id = nextWorkerId++;
+        worker->retained = nsconf.sched.threads < 0
+            || nRetainedThreads < nsconf.sched.threads;
+        if (worker->retained) {
+            ++nRetainedThreads;
+        }
+        ++nIdleThreads;
+        ++nThreads;
+        if (nThreads > peakWorkers) {
+            peakWorkers = nThreads;
+        }
+        Ns_ThreadCreate(EventThread, worker, 0, NULL);
+    }
+}
+
+
+/*
+ *----------------------------------------------------------------------
+ *
  * EventThread --
  *
  *  Run detached thread events.
@@ -1046,11 +1103,13 @@ EventThread(void *arg)
     bool      trackOverrun;
     int       jpt, njobs;
     uintptr_t jobId;
+    const Worker worker = *(Worker *)arg;
 
-    jpt = njobs = nsconf.sched.jobsperthread;
+    ns_free(arg);
+    jpt = njobs = worker.retained ? nsconf.sched.jobsperthread : 1;
     jobId = 0u;
 
-    Ns_ThreadSetName("-sched:idle%" PRIuPTR "-", (uintptr_t)arg);
+    Ns_ThreadSetName("-sched:idle%" PRIuPTR "-", worker.id);
     Ns_Log(Notice, "starting");
 
     Ns_MutexLock(&lock);
@@ -1077,11 +1136,11 @@ EventThread(void *arg)
         Ns_MutexUnlock(&lock);
 
         Ns_ThreadSetName("-sched:%" PRIuPTR ":%" PRIuPTR ":%d-",
-                         (uintptr_t)arg, ++jobId, ePtr->id);
+                         worker.id, ++jobId, ePtr->id);
         Ns_GetTime(&callbackStart);
         (*ePtr->proc) (ePtr->arg, ePtr->id);
         Ns_GetTime(&now);
-        Ns_ThreadSetName("-sched:idle%" PRIuPTR "-", (uintptr_t)arg);
+        Ns_ThreadSetName("-sched:idle%" PRIuPTR "-", worker.id);
 
         Ns_MutexLock(&lock);
         RecordSchedTiming(&threadedCallbackTiming, SchedSeconds(&callbackStart, &now), ePtr->id, ePtr);
@@ -1113,8 +1172,14 @@ EventThread(void *arg)
     }
     --nThreads;
     --nIdleThreads;
+    if (worker.retained) {
+        --nRetainedThreads;
+    }
     Ns_Log(Notice, "exiting, %d threads, %d idle", nThreads, nIdleThreads);
 
+    if (!shutdownPending) {
+        StartWorkers();
+    }
     Ns_CondSignal(&schedcond);
     Ns_MutexUnlock(&lock);
 }
@@ -1348,14 +1413,7 @@ SchedThread(void *UNUSED(arg))
          */
 
         if (firstEventPtr != NULL) {
-            if (nIdleThreads == 0) {
-                Ns_ThreadCreate(EventThread, INT2PTR(nThreads), 0, NULL);
-                ++nIdleThreads;
-                ++nThreads;
-                if (nThreads > peakWorkers) {
-                    peakWorkers = nThreads;
-                }
-            }
+            StartWorkers();
             Ns_CondSignal(&eventcond);
         }
 
