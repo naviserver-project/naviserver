@@ -331,6 +331,29 @@ try {
                         : "https://github.com/naviserver-project/$m"}]
         subst {<a href="$href" [expr {$m in $includedModules ? "" : "class=external"}]>$m</a>}
     }]
+    # Discover public Markdown documents installed by Makefile.module.
+    # Keep URLs relative, and do not follow links outside the document tree.
+    set moduleDocLinks {}
+    set docRoot [file join [ns_server pagedir] doc]
+    foreach directory [glob -nocomplain -types d -directory $docRoot *] {
+        if {[file type $directory] eq "link"} {continue}
+        set module [file tail $directory]
+        foreach path [glob -nocomplain -directory $directory *.md] {
+            if {[file type $path] eq "link" || ![file isfile $path] || ![file readable $path]} {continue}
+            set name [file tail $path]
+            set label "$module/$name"
+            set url "doc/[ns_urlencode -part path -- $module]/[ns_urlencode -part path -- $name]"
+            dict set moduleDocLinks $label [subst {<li><a href="[ns_quotehtml $url]">[ns_quotehtml $label]</a></li>}]
+        }
+    }
+    set moduleDocsHTML {}
+    if {[dict size $moduleDocLinks]} {
+        append moduleDocsHTML "<h2>Installed Module Documentation</h2>\n<ul>\n"
+        foreach label [lsort -dictionary [dict keys $moduleDocLinks]] {
+            append moduleDocsHTML [dict get $moduleDocLinks $label] "\n"
+        }
+        append moduleDocsHTML "</ul>\n"
+    }
     set listenURLs {}
     set listenAddresses {}
     foreach di [ns_driver info] {
@@ -376,6 +399,8 @@ try {
       <li>Read the <a href="doc/README.md">NaviServer README</a> and <a href="doc/NEWS.md">release notes</a>.</li>
        <li><%= [subst $nsstatsText] %></li>
     </ul>
+
+    <%= $moduleDocsHTML %>
 
     <h2>Current Server Configuration</h2>
     <ul class="config-details">
