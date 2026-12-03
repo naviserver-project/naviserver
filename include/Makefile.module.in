@@ -41,6 +41,8 @@
 #     INSTALL     Extra install directive(s)
 #     CLEAN       Extra clean directive(s)
 #     DESTDIR     Root directory for install
+#     MODULE_DOC_FILES  Public documentation (default README.md when present)
+#     MODULE_DOC_DIR    Destination (default $(INSTSRVPAG)/doc/$(MODNAME))
 #     MODULE_CONFIG_PARAMETERS  Module-owned dictionary (doc/tcl/config-parameters.tcl)
 #     MODULE_PARAMETER_INCLUDE  Committed doctools fragment (doc/src/include/parameters.man)
 #     DOC_TOOLS   Installed/shared documentation tools, overridable for source development
@@ -276,6 +278,22 @@ $(MODULE_INFO_HEADER): FORCE_MODULE_INFO
 endif
 
 FORCE_MODULE_INFO:
+
+# Keep module documentation namespaced; an empty file list opts out.
+MODULE_DOC_FILES ?= $(wildcard README.md)
+MODULE_DOC_DIR ?= $(INSTSRVPAG)/doc/$(MODNAME)
+ifdef MODNAME
+ifneq ($(strip $(MODULE_DOC_FILES)),)
+INSTALL += install-module-docs
+endif
+endif
+
+.PHONY: install-module-docs
+install-module-docs: $(MODULE_DOC_FILES)
+	@set -e; for f in $(MODULE_DOC_FILES); do \
+	    $(MKDIR) "$(DESTDIR)$(MODULE_DOC_DIR)/$$(dirname "$$f")"; \
+	    $(INSTALL_DATA) "$$f" "$(DESTDIR)$(MODULE_DOC_DIR)/$$f"; \
+	done
 
 install: $(INSTALL)
 

@@ -45,6 +45,27 @@ Generated standalone HTML documentation.
 Generated standalone nroff documentation.
 [list_end]
 
+[section {Installing Module READMEs}]
+
+For modules defining [const MODNAME], the shared [file Makefile.module] rules
+install [file README.md], when present, under
+[file pages/doc/MODNAME/README.md] in the NaviServer installation prefix.
+This keeps module documentation separate from the core README and other modules.
+
+[para]
+Set [const MODULE_DOC_FILES] before including [file Makefile.module] to list
+additional public documentation and assets. Relative subdirectories are
+preserved. An explicitly empty value disables documentation installation.
+[const MODULE_DOC_DIR] overrides the destination, which defaults to
+[const {$(INSTSRVPAG)/doc/$(MODNAME)}]. The rules honor [const DESTDIR].
+Only list files intended to be publicly accessible; executable examples should
+be installed separately and deliberately.
+
+[para]
+The default configuration renders these Markdown URLs when [const nsmarkdown]
+is loaded; otherwise fastpath serves their Markdown source. Custom page roots
+require a matching documentation destination. OpenACS retains its own routing.
+
 [section {Module Versions and README Badges}]
 
 Define [const NS_MODULE_VERSION] once in the module Makefile, before including
