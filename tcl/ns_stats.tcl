@@ -40,6 +40,45 @@ proc ::ns::stats::linuxReadFile {path} {
     }
     return $content
 }
+
+# A configured archive-name prefix identifies tar jobs without depending on a
+# PID or the NaviServer process lifetime. The prefix is matched against tar's
+# --file argument, not against an arbitrary command-line substring.
+proc ::ns::stats::linuxBackupSnapshot {archivePrefix {procRoot /proc}} {
+    set result [dict create configured [expr {$archivePrefix ne ""}] available false \
+                    active false processCount 0 blockedCount 0]
+    if {$archivePrefix eq "" || ![string equal -nocase Linux $::tcl_platform(os)]
+        || ![string match {/*} $archivePrefix] || ![file isdirectory $procRoot]} {
+        return $result
+    }
+    dict set result available true
+    foreach directory [glob -nocomplain -types d -directory $procRoot {[0-9]*}] {
+        set pid [file tail $directory]
+        if {![string is integer -strict $pid]} {continue}
+        set command [::ns::stats::linuxReadFile $directory/cmdline]
+        if {$command eq ""} {continue}
+        set args [split [string trimright $command \0] \0]
+        if {[file tail [lindex $args 0]] ne "tar"} {continue}
+        set archive ""
+        for {set i 1} {$i<[llength $args]} {incr i} {
+            set arg [lindex $args $i]
+            if {$arg in {--file -f} && $i+1<[llength $args]} {
+                set archive [lindex $args [incr i]]
+            } elseif {[string match {--file=*} $arg]} {
+                set archive [string range $arg 7 end]
+            }
+        }
+        if {[string first $archivePrefix $archive] != 0} {continue}
+        # A second read ensures that the matched process still exists. Parse
+        # the final ")" because Linux process names may contain parentheses.
+        set stat [::ns::stats::linuxReadFile $directory/stat]
+        if {![regexp {^[0-9]+ \(.*\) ([A-Z]) } $stat -> state]} {continue}
+        dict incr result processCount
+        if {$state eq "D"} {dict incr result blockedCount}
+    }
+    dict set result active [expr {[dict get $result processCount]>0}]
+    return $result
+}
 #
 # Parse files such as /proc/net/snmp and /proc/net/netstat. These
 # contain pairs of lines, with names in the first line and values in
@@ -811,6 +850,13 @@ proc ::ns::stats::defineClass {name args} {
         if {[catch {::ns::stats::linuxNetworkSnapshot} linuxNetwork]} {set linuxNetwork {}}
         dict set result linuxNetwork $linuxNetwork
         dict set result availability linuxNetwork [expr {$linuxNetwork ne ""}]
+        set backupPrefix [ns_config ns/stats backupArchivePrefix {}]
+        if {[catch {::ns::stats::linuxBackupSnapshot $backupPrefix} backup]} {
+            set backup [dict create configured [expr {$backupPrefix ne ""}] \
+                            available false active false processCount 0 blockedCount 0]
+        }
+        dict set result backupActivity $backup
+        dict set result availability backupActivity [dict get $backup available]
         dict set result process cpuCapacity [:cpuCapacity]
         if {![catch {ns_driver stats} stats]} {
             foreach entry $stats {
