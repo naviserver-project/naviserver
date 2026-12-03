@@ -396,6 +396,59 @@ a:hover {
 .doctools.ns-markdown h2 { font-size: 1.5em; }
 .doctools.ns-markdown h3 { font-size: 1.2em; }
 
+/* Keep Markdown prose, lists and examples on the same readable measure. */
+.ns-markdown {
+    max-width: 52rem;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+.ns-markdown > p,
+.ns-markdown > ul,
+.ns-markdown > ol,
+.ns-markdown > dl {
+    max-width: none;
+}
+.ns-markdown ul,
+.ns-markdown ol {
+    padding-inline-start: 1.75em;
+}
+.ns-markdown li + li { margin-top: .35em; }
+.ns-markdown li > p { margin-block: .5em; }
+.ns-markdown pre {
+    box-sizing: border-box;
+    max-width: 100%;
+    margin-block: 1.25em;
+    padding: 1rem;
+    border: 1px solid var(--color-border);
+    border-radius: .3rem;
+    background-color: var(--color-pre-bg);
+    color: var(--color-body-text);
+    line-height: 1.5;
+    overflow-x: auto;
+    overflow-wrap: normal;
+}
+.ns-markdown code {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: .9em;
+}
+.ns-markdown :not(pre) > code {
+    padding: .1em .3em;
+    border-radius: .2em;
+    background-color: var(--color-pre-bg);
+}
+.ns-markdown pre code {
+    padding: 0;
+    background: transparent;
+    font-size: inherit;
+}
+.ns-markdown img { max-width: 100%; height: auto; }
+.ns-markdown blockquote {
+    margin-inline: 0;
+    padding-inline-start: 1em;
+    border-inline-start: .25em solid var(--color-border);
+    color: var(--color-secondary-text);
+}
+
 /* Table Adjustments */
 table {
    width: 100% !important;
