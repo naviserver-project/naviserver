@@ -51,6 +51,16 @@ Hide files and directories whose names start with a dot from generated directory
 [item] Default: [const "true"]
 [list_end]
 
+[def "Parameter name: [emph "map"]"]
+Additional fastpath registration as a Tcl list: method URL ?directory?. Without a directory, normal URL-to-file resolution applies. An optional readable absolute directory is mounted at the URL prefix using a server-wide, method-independent URL-to-file mapping, as with nscgi. A final wildcard component is removed for the directory mount while remaining part of the handler pattern. Existing pagedir and default root handlers are unchanged. Filters and authorization still apply.
+
+
+
+[list_begin itemized]
+[item] Type: [const "mapping"]
+[item] Cardinality: multiple entries with the same parameter name are expected
+[list_end]
+
 [def "Parameter name: [emph "pagedir"]"]
 Root directory for static files and fastpath content for this server; relative paths are resolved against the server home directory
 

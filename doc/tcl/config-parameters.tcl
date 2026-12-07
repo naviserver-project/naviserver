@@ -1613,6 +1613,11 @@ stops execution of that ADP page}
                 listing behavior, are configured separately under ns/server/*/fastpath.
             }
 
+            map {
+                type mapping
+                cardinality multimap
+                desc {Additional fastpath registration as a Tcl list: method URL ?directory?. Without a directory, normal URL-to-file resolution applies. An optional readable absolute directory is mounted at the URL prefix using a server-wide, method-independent URL-to-file mapping, as with nscgi. A final wildcard component is removed for the directory mount while remaining part of the handler pattern. Existing pagedir and default root handlers are unchanged. Filters and authorization still apply.}
+            }
             directoryfile {
                 type list
                 default {index.adp index.tcl index.html index.htm}

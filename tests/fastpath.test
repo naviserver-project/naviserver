@@ -19,6 +19,45 @@ if {[ns_config test listenport] ne ""} {
     testConstraint serverListen true
 }
 
+test fastpath-map-1.1 {directory mappings override inherited handler without changing pagedir} -constraints serverListen -setup {
+    set mapdir [file join [ns_config test home] fastpath-map-files]
+    set mapfile [file join $mapdir token.txt]
+    set f [open $mapfile w]
+    puts -nonewline $f token.thumbprint
+    close $f
+    ns_register_proc -server testvhost GET / {
+        ns_return 200 text/plain application
+    }
+} -body {
+    list [nstest::http -getbody 1 -setheaders {Host testvhost} GET /fastpath-map/token.txt] \
+        [nstest::http -getbody 1 -setheaders {Host testvhost} GET /fastpath-map-glob/token.txt] \
+        [nstest::http -setheaders {Host testvhost} HEAD /fastpath-map/token.txt] \
+        [nstest::http -getbody 1 -setheaders {Host testvhost} POST /fastpath-map/token.txt] \
+        [nstest::http -getbody 1 -setheaders {Host testvhost} GET /unmapped] \
+        [ns_config ns/server/testvhost/fastpath pagedir]
+} -cleanup {
+    ns_register_fastpath -server testvhost GET /
+    file delete -- $mapfile
+} -result {{200 token.thumbprint} {200 token.thumbprint} 200 {200 token.thumbprint} {200 application} pages}
+
+test fastpath-map-1.2 {mapping without directory uses normal page resolution} -constraints serverListen -setup {
+    set defaultdir [file join [ns_server pagedir] fastpath-default]
+    file mkdir $defaultdir
+    set defaultfile [file join $defaultdir token.txt]
+    set f [open $defaultfile w]
+    puts -nonewline $f normal.pagedir
+    close $f
+    ns_register_proc -server test GET / {
+        ns_return 200 text/plain application
+    }
+} -body {
+    nstest::http -getbody 1 GET /fastpath-default/token.txt
+} -cleanup {
+    ns_register_fastpath -server test GET /
+    file delete -- $defaultfile
+} -result {200 normal.pagedir}
+
+
 namespace eval ::_ns_fastpathTest {
     variable url  /directory-listing-test/
     variable root [file join [ns_server pagedir] directory-listing-test]

@@ -255,6 +255,7 @@ ns_section "ns/server/test/pool/emergency" {
 }
 
 ns_section "ns/server/test/fastpath" {
+    ns_param map {GET /fastpath-default}
     ns_param   pagedir          pages
     ns_param   directorylisting simple
 }
@@ -479,6 +480,10 @@ ns_section "ns/server/testvhost" {
     ns_param   logdir logs-testvhost
 }
 ns_section "ns/server/testvhost/fastpath" {
+    set mapdir [file join [ns_config test home] fastpath-map-files]
+    file mkdir $mapdir
+    ns_param map [list GET /fastpath-map $mapdir]
+    ns_param map [list GET /fastpath-map-glob/*.txt $mapdir]
     #ns_param   serverdir       testserver
     ns_param   pagedir          pages
 }

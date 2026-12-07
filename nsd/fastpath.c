@@ -36,6 +36,9 @@ typedef struct {
  * Local functions defined in this file
  */
 
+static void RegisterMap(const char *server, const char *map)
+    NS_GNUC_NONNULL(1,2);
+
 static void DecrEntry(File *filePtr)
     NS_GNUC_NONNULL(1);
 
@@ -203,9 +206,77 @@ ConfigServerFastpath(const char *server)
         Ns_RegisterRequest2(NULL, server, "HEAD", "/", Ns_FastPathProc, NULL, NULL, 0u, NULL);
         Ns_RegisterRequest2(NULL, server, "POST", "/", Ns_FastPathProc, NULL, NULL, 0u, NULL);
 
+        /*
+         * Additional mappings remain more specific than an application's
+         * inherited root handler. An optional directory uses the same
+         * URL-to-file mount mechanism as nscgi.
+         */
+        {
+            const Ns_Set *set = Ns_ConfigGetSection(section);
+            size_t        i;
+
+            for (i = 0u; set != NULL && i < Ns_SetSize(set); ++i) {
+                if (STRIEQ(Ns_SetKey(set, i), "map")) {
+                    RegisterMap(server, Ns_SetValue(set, i));
+                }
+            }
+        }
+
         result = NS_OK;
     }
     return result;
+}
+
+/*
+ * Register a method/URL pair and, optionally, mount a filesystem directory
+ * at its URL prefix. Parse a Tcl list so directory names may contain spaces.
+ */
+static void
+RegisterMap(const char *server, const char *map)
+{
+    const char **argv = NULL;
+    TCL_SIZE_T   argc;
+    Tcl_DString  ds;
+
+    Tcl_DStringInit(&ds);
+    if (Tcl_SplitList(NULL, map, &argc, &argv) != TCL_OK
+        || (argc != 2 && argc != 3)
+        || *argv[0] == '\0' || argv[1][0] != '/') {
+        Ns_Log(Error, "fastpath[%s]: invalid mapping: %s", server, map);
+    } else {
+        const char *path = NULL;
+        bool        valid = NS_TRUE;
+
+        if (argc == 3) {
+            path = Ns_NormalizePath(&ds, argv[2]);
+            if (Ns_PathIsAbsolute(path) == NS_FALSE || access(path, R_OK) != 0) {
+                Ns_Log(Error, "fastpath[%s]: invalid mapping directory: %s", server, argv[2]);
+                valid = NS_FALSE;
+            }
+        }
+        if (valid && Ns_RegisterRequest2(NULL, server, argv[0], argv[1],
+                                         Ns_FastPathProc, NULL, NULL, 0u, NULL) == TCL_OK) {
+            if (path != NULL) {
+                char *url = ns_strdup(argv[1]);
+                char *tailSegment = strrchr(url, INTCHAR('/'));
+
+                /* Match nscgi: mount the directory above a wildcard tail. */
+                if (tailSegment != NULL && strchr(tailSegment, INTCHAR('*')) != NULL) {
+                    *tailSegment = '\0';
+                    if (*url == '\0') {
+                        *tailSegment = '/';
+                        tailSegment[1] = '\0';
+                    }
+                }
+                Ns_RegisterFastUrl2File(server, url, path, 0u);
+                ns_free(url);
+            }
+        }
+    }
+    if (argv != NULL) {
+        Tcl_Free((char *)argv);
+    }
+    Tcl_DStringFree(&ds);
 }
 
 

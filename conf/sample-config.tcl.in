@@ -520,6 +520,11 @@ ns_section ns/server/${server}/fastpath {
     # html/adp pages are located (relative to "serverdir", default "pages").
     ns_param	pagedir                 ${pageroot}
 
+    # Additional static-file handlers, optionally mounting a directory at
+    # the URL prefix (as with nscgi). Repeat map for multiple registrations.
+    #ns_param   map [list GET /.well-known/acme-challenge \
+    #                   ${pageroot}/.well-known/acme-challenge]
+
     # Directory index/default page to look for.
     ns_param	directoryfile           "index.adp index.tcl index.html index.htm"
 
