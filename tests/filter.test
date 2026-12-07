@@ -12,15 +12,15 @@ namespace import -force ::tcltest::*
 
 test ns_register_filter-1.0 {syntax: ns_register_filter} -body {
     ns_register_filter
-} -returnCodes error -result {wrong # args: should be "ns_register_filter ?-constraints /constraints/? ?-first? ?--? preauth|postauth|trace /method/ /urlpattern/ /script/ ?/arg .../?"}
+} -returnCodes error -result {wrong # args: should be "ns_register_filter ?-server /server/? ?-constraints /constraints/? ?-first? ?--? preauth|postauth|trace /method/ /urlpattern/ /script/ ?/arg .../?"}
 
 test ns_register_trace-1.0 {syntax: ns_register_trace} -body {
     ns_register_trace
-} -returnCodes error -result {wrong # args: should be "ns_register_trace ?-constraints /constraints/? /method/ /urlpattern/ /script/ ?/arg .../?"}
+} -returnCodes error -result {wrong # args: should be "ns_register_trace ?-server /server/? ?-constraints /constraints/? /method/ /urlpattern/ /script/ ?/arg .../?"}
 
 test ns_shortcut_filter-1.0 {syntax: ns_shortcut_filter} -body {
     ns_shortcut_filter
-} -returnCodes error -result {wrong # args: should be "ns_shortcut_filter ?-constraints /constraints/? preauth|postauth|trace /method/ /urlpattern/"}
+} -returnCodes error -result {wrong # args: should be "ns_shortcut_filter ?-server /server/? ?-constraints /constraints/? preauth|postauth|trace /method/ /urlpattern/"}
 
 #
 # Functional tests

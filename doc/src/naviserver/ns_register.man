@@ -84,7 +84,15 @@ The following commands explain the details of the registration functions.
 
 [list_begin definitions]
 
+[para]
+The registration commands accept [option -server] to select a configured
+virtual server. By default they use the current interpreter's server.
+Tcl callbacks execute in the selected server; procedures and namespaces
+referenced by a callback must exist in that server's interpreters.
+Registration does not copy procedures from the calling interpreter.
+
 [call [cmd ns_register_adp] \
+    [opt [option -server] [arg server]] \
      [opt [option "-constraints [arg constraints]"]] \
      [opt [option -noinherit]] \
      [opt [option "-expires [arg time]"]] \
@@ -111,6 +119,7 @@ The following commands explain the details of the registration functions.
 
 
 [call [cmd ns_register_auth] \
+    [opt [option -server] [arg server]] \
       [opt [option "-authority [arg value]"]] \
       [opt [option "-first"]] \
       [opt --] \
@@ -200,6 +209,7 @@ Once registered, these callbacks will be invoked
 
 
 [call [cmd ns_register_fastpath] \
+    [opt [option -server] [arg server]] \
         [opt [option "-constraints [arg constraints]"]] \
 	[opt [option -noinherit]] \
 	[opt --] \
@@ -216,6 +226,7 @@ Once registered, these callbacks will be invoked
  Note: The [arg method] argument is limited for this command to GET, POST, or HEAD.
 
 [call [cmd ns_register_filter] \
+    [opt [option -server] [arg server]] \
         [opt [option "-constraints [arg constraints]"]] \
 	[opt [option -first]] \
 	[opt --] \
@@ -411,6 +422,7 @@ Alternatively, filters may use Tcl completion codes:
 
 
 [call [cmd ns_register_proc] \
+    [opt [option -server] [arg server]] \
         [opt [option "-constraints [arg constraints]"]] \
 	[opt [option -noinherit]] \
 	[opt --] \
@@ -499,6 +511,8 @@ Alternatively, filters may use Tcl completion codes:
 
 
 [call [cmd ns_register_proxy] \
+    [opt [option -server] [arg server]] \
+    [opt --] \
         [arg method] \
         [arg protocol] \
         [arg script] \
@@ -540,6 +554,7 @@ serve as a model for this forward proxy).
 [example_end]
 
 [call [cmd ns_register_tcl] \
+    [opt [option -server] [arg server]] \
         [opt [option "-constraints [arg constraints]"]] \
 	[opt [option -noinherit]] \
 	[opt --] \
@@ -565,6 +580,7 @@ serve as a model for this forward proxy).
 
 
 [call [cmd ns_register_trace] \
+    [opt [option -server] [arg server]] \
      [opt [option "-constraints [arg constraints]"]] \
      [arg method] \
      [arg urlpattern] \
@@ -584,6 +600,7 @@ serve as a model for this forward proxy).
  special result handling.
 
 [call [cmd ns_register_url2file] \
+    [opt [option -server] [arg server]] \
 	[opt [option -noinherit]] \
 	[opt --] \
 	[arg url] \
@@ -591,6 +608,7 @@ serve as a model for this forward proxy).
 	[opt [arg "arg ..."]]]
 
 [call [cmd ns_register_fasturl2file] \
+    [opt [option -server] [arg server]] \
 	[opt [option -noinherit]] \
 	[opt --] \
 	[arg url] \
@@ -606,6 +624,7 @@ serve as a model for this forward proxy).
 
 
 [call [cmd ns_shortcut_filter] \
+    [opt [option -server] [arg server]] \
         [opt [option "-constraints [arg constraints]"]] \
         preauth|postauth|trace \
         [arg method] \
@@ -625,10 +644,10 @@ serve as a model for this forward proxy).
 
 
 [call [cmd ns_unregister_op] \
+   [opt [option "-server [arg server]"]] \
    [opt [option "-allconstraints"]] \
    [opt [option -noinherit]] \
    [opt [option -recurse]] \
-   [opt [option "-server [arg server]"]] \
    [opt --] \
    [arg method] \
    [arg url]]
@@ -654,9 +673,9 @@ serve as a model for this forward proxy).
  server is assumed.
 
 [call [cmd ns_unregister_url2file] \
+        [opt [option "-server [arg server]"]] \
         [opt [option -noinherit]] \
         [opt [option -recurse]] \
-        [opt [option "-server [arg server]"]] \
         [opt --] \
         [arg url]]
 

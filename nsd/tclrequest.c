@@ -101,12 +101,15 @@ Ns_TclRequest(Ns_Conn *conn, const char *name)
 int
 NsTclRegisterProcObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *const* objv)
 {
+    const NsInterp *itPtr = clientData;
+    NsServer       *servPtr = itPtr->servPtr;
     Tcl_Obj      *scriptObj;
     char         *method, *url;
     TCL_SIZE_T    remain = 0;
     int           noinherit = 0, result = TCL_OK;
     NsUrlSpaceContextSpec *specPtr = NULL;
     Ns_ObjvSpec   opts[] = {
+        {"-server", Ns_ObjvServer, &servPtr, NULL},
         {"-constraints", Ns_ObjvUrlspaceSpec, &specPtr, NULL},
         {"-noinherit",     Ns_ObjvBool,        &noinherit,    INT2PTR(NS_TRUE)},
         {"--",             Ns_ObjvBreak,       NULL,          NULL},
@@ -124,7 +127,6 @@ NsTclRegisterProcObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T ob
         result = TCL_ERROR;
 
     } else {
-        const NsInterp  *itPtr = clientData;
         Ns_TclCallback  *cbPtr;
         unsigned int     flags = 0u;
 
@@ -133,7 +135,9 @@ NsTclRegisterProcObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T ob
         }
         cbPtr = Ns_TclNewCallback(interp, (ns_funcptr_t)NsTclRequestProc, scriptObj,
                                   remain, objv + ((TCL_SIZE_T)objc - remain));
-        result = Ns_RegisterRequest2(interp, itPtr->servPtr->server, method, url,
+        cbPtr->server = servPtr->server;
+        cbPtr->servPtr = (const Ns_Server *)servPtr;
+        result = Ns_RegisterRequest2(interp, servPtr->server, method, url,
                                      NsTclRequestProc, Ns_TclFreeCallback, cbPtr, flags, specPtr);
     }
     return result;
@@ -159,11 +163,18 @@ NsTclRegisterProcObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T ob
 int
 NsTclRegisterProxyObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *const* objv)
 {
+    const NsInterp *itPtr = clientData;
+    NsServer       *servPtr = itPtr->servPtr;
     Tcl_Obj        *scriptObj;
     char           *method, *protocol;
     TCL_SIZE_T      remain = 0;
     int             result = TCL_OK;
 
+    Ns_ObjvSpec opts[] = {
+        {"-server", Ns_ObjvServer, &servPtr, NULL},
+        {"--", Ns_ObjvBreak, NULL, NULL},
+        {NULL, NULL, NULL, NULL}
+    };
     Ns_ObjvSpec args[] = {
         {"method",     Ns_ObjvString, &method,    NULL},
         {"protocol",   Ns_ObjvString, &protocol,  NULL},
@@ -171,15 +182,16 @@ NsTclRegisterProxyObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T o
         {"?arg",       Ns_ObjvArgs,   &remain,    NULL},
         {NULL, NULL, NULL, NULL}
     };
-    if (Ns_ParseObjv(NULL, args, interp, 1, objc, objv) != NS_OK) {
+    if (Ns_ParseObjv(opts, args, interp, 1, objc, objv) != NS_OK) {
         result = TCL_ERROR;
     } else {
-        const NsInterp *itPtr = clientData;
         Ns_TclCallback *cbPtr;
 
         cbPtr = Ns_TclNewCallback(interp, (ns_funcptr_t)NsTclRequestProc,
                                   scriptObj, remain, objv + ((TCL_SIZE_T)objc - remain));
-        Ns_RegisterProxyRequest(itPtr->servPtr->server, method, protocol,
+        cbPtr->server = servPtr->server;
+        cbPtr->servPtr = (const Ns_Server *)servPtr;
+        Ns_RegisterProxyRequest(servPtr->server, method, protocol,
                                 NsTclRequestProc, Ns_TclFreeCallback, cbPtr);
     }
     return result;
@@ -205,10 +217,13 @@ NsTclRegisterProxyObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T o
 int
 NsTclRegisterFastPathObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *const* objv)
 {
+    const NsInterp *itPtr = clientData;
+    NsServer       *servPtr = itPtr->servPtr;
     char       *method, *url;
     int         noinherit = 0, result = TCL_OK;
     NsUrlSpaceContextSpec *specPtr = NULL;
     Ns_ObjvSpec opts[] = {
+        {"-server", Ns_ObjvServer, &servPtr, NULL},
         {"-constraints", Ns_ObjvUrlspaceSpec, &specPtr, NULL},
         {"-noinherit",     Ns_ObjvBool,        &noinherit,    INT2PTR(NS_TRUE)},
         {"--",             Ns_ObjvBreak,       NULL,          NULL},
@@ -223,14 +238,13 @@ NsTclRegisterFastPathObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_
     if (Ns_ParseObjv(opts, args, interp, 1, objc, objv) != NS_OK) {
         result = TCL_ERROR;
     } else {
-        const NsInterp *itPtr = clientData;
         unsigned int    flags = 0u;
 
         if (noinherit != 0) {
             flags |= NS_OP_NOINHERIT;
         }
 
-        result = Ns_RegisterRequest2(interp, itPtr->servPtr->server, method, url,
+        result = Ns_RegisterRequest2(interp, servPtr->server, method, url,
                                      Ns_FastPathProc, NULL, NULL, flags, specPtr);
     }
 
@@ -262,10 +276,10 @@ NsTclUnRegisterOpObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T ob
     const NsInterp *itPtr = clientData;
     NsServer       *servPtr = itPtr->servPtr;
     Ns_ObjvSpec opts[] = {
+        {"-server",            Ns_ObjvServer, &servPtr,        NULL},
         {"-allconstraints",    Ns_ObjvBool,   &allconstraints, INT2PTR(NS_OP_ALLCONSTRAINTS)},
         {"-noinherit",         Ns_ObjvBool,   &noinherit,      INT2PTR(NS_OP_NOINHERIT)},
         {"-recurse",           Ns_ObjvBool,   &recurse,        INT2PTR(NS_OP_RECURSE)},
-        {"-server",            Ns_ObjvServer, &servPtr,        NULL},
         {"--",                 Ns_ObjvBreak,  NULL,            NULL},
         {NULL, NULL, NULL, NULL}
     };
@@ -304,6 +318,8 @@ NsTclUnRegisterOpObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T ob
 int
 NsTclRegisterFilterObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *const* objv)
 {
+    const NsInterp *itPtr = clientData;
+    NsServer       *servPtr = itPtr->servPtr;
     char         *method, *urlPattern;
     Tcl_Obj      *scriptObj;
     TCL_SIZE_T    remain = 0;
@@ -311,6 +327,7 @@ NsTclRegisterFilterObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T 
     unsigned int  when = 0u;
     NsUrlSpaceContextSpec *specPtr = NULL;
     Ns_ObjvSpec opts[] = {
+        {"-server", Ns_ObjvServer, &servPtr, NULL},
         {"-constraints", Ns_ObjvUrlspaceSpec, &specPtr, NULL},
         {"-first", Ns_ObjvBool,  &first, INT2PTR(NS_TRUE)},
         {"--",     Ns_ObjvBreak, NULL,   NULL},
@@ -329,12 +346,13 @@ NsTclRegisterFilterObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T 
         result = TCL_ERROR;
 
     } else {
-        const NsInterp  *itPtr = clientData;
         Ns_TclCallback  *cbPtr;
 
         cbPtr = Ns_TclNewCallback(interp, (ns_funcptr_t)NsTclFilterProc,
                                   scriptObj, remain, objv + ((TCL_SIZE_T)objc - remain));
-        (void)Ns_RegisterFilter2(itPtr->servPtr->server, method, urlPattern,
+        cbPtr->server = servPtr->server;
+        cbPtr->servPtr = (const Ns_Server *)servPtr;
+        (void)Ns_RegisterFilter2(servPtr->server, method, urlPattern,
                                  NsTclFilterProc, (Ns_FilterType)when, cbPtr, (bool)first,
                                  specPtr);
     }
@@ -361,11 +379,14 @@ NsTclRegisterFilterObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T 
 int
 NsTclShortcutFilterObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *const* objv)
 {
+    const NsInterp *itPtr = clientData;
+    NsServer       *servPtr = itPtr->servPtr;
     char           *method, *urlPattern;
     unsigned int    when = 0u;
     int             result = TCL_OK;
     NsUrlSpaceContextSpec *specPtr = NULL;
     Ns_ObjvSpec opts[] = {
+        {"-server", Ns_ObjvServer, &servPtr, NULL},
         {"-constraints", Ns_ObjvUrlspaceSpec, &specPtr, NULL},
         {NULL, NULL, NULL, NULL}
     };
@@ -379,8 +400,7 @@ NsTclShortcutFilterObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T 
     if (Ns_ParseObjv(opts, args, interp, 1, objc, objv) != NS_OK) {
         result = TCL_ERROR;
     } else {
-        const NsInterp *itPtr = clientData;
-        const char     *server = itPtr->servPtr->server;
+        const char     *server = servPtr->server;
 
         (void)Ns_RegisterFilter2(server, method, urlPattern,
                                  NsShortcutFilterProc, (Ns_FilterType)when, NULL, NS_FALSE,
@@ -410,12 +430,15 @@ NsTclShortcutFilterObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T 
 int
 NsTclRegisterTraceObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *const* objv)
 {
+    const NsInterp *itPtr = clientData;
+    NsServer       *servPtr = itPtr->servPtr;
     char       *method, *urlPattern;
     Tcl_Obj    *scriptObj;
     TCL_SIZE_T  remain = 0;
     int         result = TCL_OK;
     NsUrlSpaceContextSpec *specPtr = NULL;
     Ns_ObjvSpec opts[] = {
+        {"-server", Ns_ObjvServer, &servPtr, NULL},
         {"-constraints", Ns_ObjvUrlspaceSpec, &specPtr, NULL},
         {NULL, NULL, NULL, NULL}
     };
@@ -430,12 +453,13 @@ NsTclRegisterTraceObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T o
     if (Ns_ParseObjv(opts, args, interp, 1, objc, objv) != NS_OK) {
         result = TCL_ERROR;
     } else {
-        const NsInterp *itPtr = clientData;
         Ns_TclCallback *cbPtr;
 
         cbPtr = Ns_TclNewCallback(interp, (ns_funcptr_t)NsTclFilterProc,
                                   scriptObj, remain, objv + ((TCL_SIZE_T)objc - remain));
-        (void)Ns_RegisterFilter2(itPtr->servPtr->server, method, urlPattern,
+        cbPtr->server = servPtr->server;
+        cbPtr->servPtr = (const Ns_Server *)servPtr;
+        (void)Ns_RegisterFilter2(servPtr->server, method, urlPattern,
                                  NsTclFilterProc, NS_FILTER_VOID_TRACE, cbPtr, NS_FALSE,
                                  specPtr);
     }
@@ -460,12 +484,15 @@ NsTclRegisterTraceObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T o
 int
 NsTclRegisterAuthObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *const* objv)
 {
+    const NsInterp *itPtr = clientData;
+    NsServer       *servPtr = itPtr->servPtr;
     Tcl_Obj      *scriptObj;
     TCL_SIZE_T    remain = 0;
     int           first = (int)NS_FALSE, result = TCL_OK;
     const char   *authority = NULL;
     unsigned int  proctype = 0u;
     Ns_ObjvSpec opts[] = {
+        {"-server", Ns_ObjvServer, &servPtr, NULL},
         {"-authority", Ns_ObjvString, &authority, NULL},
         {"-first",     Ns_ObjvBool,   &first,     INT2PTR(NS_TRUE)},
         {"--",         Ns_ObjvBreak,  NULL,       NULL},
@@ -482,7 +509,6 @@ NsTclRegisterAuthObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T ob
         result = TCL_ERROR;
 
     } else {
-        const NsInterp  *itPtr = clientData;
         Ns_TclCallback  *cbPtr;
 
         if (authority == NULL) {
@@ -492,14 +518,18 @@ NsTclRegisterAuthObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T ob
         case AUTH_TYPE_REQUEST: {
             cbPtr = Ns_TclNewCallback(interp, (ns_funcptr_t)NsTclAuthorizeRequestProc,
                                       scriptObj, remain, objv + ((TCL_SIZE_T)objc - remain));
-            Ns_RegisterAuthorizeRequest(itPtr->servPtr->server, NsTclAuthorizeRequestProc,
+            cbPtr->server = servPtr->server;
+            cbPtr->servPtr = (const Ns_Server *)servPtr;
+            Ns_RegisterAuthorizeRequest(servPtr->server, NsTclAuthorizeRequestProc,
                                         cbPtr, authority, first);
             break;
         }
         case AUTH_TYPE_USER: {
             cbPtr = Ns_TclNewCallback(interp, (ns_funcptr_t)NsTclAuthorizeUserProc,
                                       scriptObj, remain, objv + ((TCL_SIZE_T)objc - remain));
-            Ns_RegisterAuthorizeUser(itPtr->servPtr->server, NsTclAuthorizeUserProc,
+            cbPtr->server = servPtr->server;
+            cbPtr->servPtr = (const Ns_Server *)servPtr;
+            Ns_RegisterAuthorizeUser(servPtr->server, NsTclAuthorizeUserProc,
                                      cbPtr, authority, first);
             break;
         }

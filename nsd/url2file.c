@@ -408,11 +408,14 @@ NsTclUrl2FileObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, 
 int
 NsTclRegisterUrl2FileObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *const* objv)
 {
+    const NsInterp *itPtr = clientData;
+    NsServer       *servPtr = itPtr->servPtr;
     char       *url;
     Tcl_Obj    *scriptObj;
     TCL_SIZE_T  remain = 0;
     int         noinherit = 0, result = TCL_OK;
     Ns_ObjvSpec opts[] = {
+        {"-server", Ns_ObjvServer, &servPtr, NULL},
         {"-noinherit", Ns_ObjvBool,   &noinherit, INT2PTR(NS_TRUE)},
         {"--",         Ns_ObjvBreak,  NULL,       NULL},
         {NULL, NULL, NULL, NULL}
@@ -426,14 +429,15 @@ NsTclRegisterUrl2FileObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_
     if (Ns_ParseObjv(opts, args, interp, 1, objc, objv) != NS_OK) {
         result = TCL_ERROR;
     } else {
-        const NsInterp *itPtr = clientData;
         unsigned int    flags;
         Ns_TclCallback *cbPtr;
 
         cbPtr = Ns_TclNewCallback(interp, (ns_funcptr_t)NsTclUrl2FileProc,
                                   scriptObj, remain, objv + ((TCL_SIZE_T)objc - remain));
+        cbPtr->server = servPtr->server;
+        cbPtr->servPtr = (const Ns_Server *)servPtr;
         flags = (noinherit != 0) ? NS_OP_NOINHERIT : 0u;
-        Ns_RegisterUrl2FileProc(itPtr->servPtr->server, url,
+        Ns_RegisterUrl2FileProc(servPtr->server, url,
                                 NsTclUrl2FileProc, Ns_TclFreeCallback, cbPtr, flags);
     }
     return result;
@@ -464,9 +468,9 @@ NsTclUnRegisterUrl2FileObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZ
     char           *url = NULL;
     int             noinherit = 0, recurse = 0, result = TCL_OK;
     Ns_ObjvSpec opts[] = {
+        {"-server",    Ns_ObjvServer, &servPtr,   NULL},
         {"-noinherit", Ns_ObjvBool,   &noinherit, INT2PTR(NS_TRUE)},
         {"-recurse",   Ns_ObjvBool,   &recurse,   INT2PTR(NS_TRUE)},
-        {"-server",    Ns_ObjvServer, &servPtr,   NULL},
         {"--",         Ns_ObjvBreak,  NULL,       NULL},
         {NULL, NULL, NULL, NULL}
     };
@@ -555,9 +559,12 @@ Ns_RegisterFastUrl2File(const char *server, const char *url, const char *basePat
 int
 NsTclRegisterFastUrl2FileObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *const* objv)
 {
+    const NsInterp *itPtr = clientData;
+    NsServer       *servPtr = itPtr->servPtr;
     char       *url = NULL, *basepath = NULL;
     int         noinherit = 0, result = TCL_OK;
     Ns_ObjvSpec opts[] = {
+        {"-server", Ns_ObjvServer, &servPtr, NULL},
         {"-noinherit", Ns_ObjvBool,  &noinherit, INT2PTR(NS_TRUE)},
         {"--",         Ns_ObjvBreak, NULL,       NULL},
         {NULL, NULL, NULL, NULL}
@@ -570,13 +577,12 @@ NsTclRegisterFastUrl2FileObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_S
     if (Ns_ParseObjv(opts, args, interp, 1, objc, objv) != NS_OK) {
         result = TCL_ERROR;
     } else {
-        const NsInterp *itPtr = clientData;
         unsigned int    flags = 0u;
 
         if (noinherit != 0) {
             flags |= NS_OP_NOINHERIT;
         }
-        Ns_RegisterFastUrl2File(itPtr->servPtr->server, url, basepath, flags);
+        Ns_RegisterFastUrl2File(servPtr->server, url, basepath, flags);
     }
     return result;
 }

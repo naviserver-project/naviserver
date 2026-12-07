@@ -33,11 +33,11 @@ typedef struct AdpRequest {
  * Static functions defined in this file.
  */
 
-static int RegisterPage(const ClientData clientData, const char *method,
+static int RegisterPage(Tcl_Interp *interp, const NsServer *servPtr, const char *method,
                         const char *url, Tcl_Obj *fileObj, const Ns_Time *expiresPtr,
                         unsigned int rflags, unsigned int aflags,
                         void *contextSpec)
-    NS_GNUC_NONNULL(1,2,3);
+    NS_GNUC_NONNULL(1,2,3,4);
 
 static Ns_ReturnCode PageRequest(Ns_Conn *conn, const char *fileName, const Ns_Time *expiresPtr,
                                  unsigned int aflags)
@@ -248,6 +248,8 @@ PageRequest(Ns_Conn *conn, const char *fileName, const Ns_Time *expiresPtr, unsi
 int
 NsTclRegisterAdpObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *const* objv)
 {
+    const NsInterp *itPtr = clientData;
+    NsServer       *servPtr = itPtr->servPtr;
     char          *method, *url;
     int            noinherit = 0, result;
     unsigned int   aflags = 0u;
@@ -255,6 +257,7 @@ NsTclRegisterAdpObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T obj
     Tcl_Obj       *fileObj = NULL;
     NsUrlSpaceContextSpec *specPtr = NULL;
     Ns_ObjvSpec    opts[] = {
+        {"-server", Ns_ObjvServer, &servPtr, NULL},
         {"-constraints", Ns_ObjvUrlspaceSpec, &specPtr, NULL},
         {"-noinherit",     Ns_ObjvBool,        &noinherit,    INT2PTR(NS_TRUE)},
         {"-expires",       Ns_ObjvTime,        &expiresPtr,   NULL},
@@ -278,7 +281,7 @@ NsTclRegisterAdpObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T obj
         if (noinherit != 0) {
             rflags |= NS_OP_NOINHERIT;
         }
-        result = RegisterPage(clientData, method, url, fileObj, expiresPtr, rflags, aflags, specPtr);
+        result = RegisterPage(interp, servPtr, method, url, fileObj, expiresPtr, rflags, aflags, specPtr);
     }
     return result;
 }
@@ -286,11 +289,14 @@ NsTclRegisterAdpObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T obj
 int
 NsTclRegisterTclObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *const* objv)
 {
+    const NsInterp *itPtr = clientData;
+    NsServer       *servPtr = itPtr->servPtr;
     int         noinherit = 0, result;
     char       *method, *url;
     Tcl_Obj    *fileObj = NULL;
     NsUrlSpaceContextSpec *specPtr = NULL;
     Ns_ObjvSpec opts[] = {
+        {"-server", Ns_ObjvServer, &servPtr, NULL},
         {"-constraints", Ns_ObjvUrlspaceSpec, &specPtr, NULL},
         {"-noinherit",     Ns_ObjvBool,        &noinherit,    INT2PTR(NS_TRUE)},
         {"--",             Ns_ObjvBreak,       NULL,          NULL},
@@ -311,7 +317,7 @@ NsTclRegisterTclObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T obj
         if (noinherit != 0) {
             rflags |= NS_OP_NOINHERIT;
         }
-        result = RegisterPage(clientData, method, url, fileObj, NULL, rflags, ADP_TCLFILE, specPtr);
+        result = RegisterPage(interp, servPtr, method, url, fileObj, NULL, rflags, ADP_TCLFILE, specPtr);
     }
     return result;
 }
@@ -334,17 +340,17 @@ NsTclRegisterTclObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T obj
  *----------------------------------------------------------------------
  */
 static int
-RegisterPage(const ClientData clientData,
+RegisterPage(Tcl_Interp *interp, const NsServer *servPtr,
              const char *method, const char *url, Tcl_Obj *fileObj,
              const Ns_Time *expiresPtr, unsigned int rflags, unsigned int aflags,
              void *contextSpec)
 {
-    const NsInterp *itPtr = clientData;
     AdpRequest     *adp;
     TCL_SIZE_T      fileLength = 0;
     const char     *fileString = (fileObj == NULL ? NULL : Tcl_GetStringFromObj(fileObj, &fileLength));
 
-    NS_NONNULL_ASSERT(itPtr != NULL);
+    NS_NONNULL_ASSERT(interp != NULL);
+    NS_NONNULL_ASSERT(servPtr != NULL);
     NS_NONNULL_ASSERT(method != NULL);
     NS_NONNULL_ASSERT(url != NULL);
 
@@ -363,7 +369,7 @@ RegisterPage(const ClientData clientData,
      * before installation, Ns_RegisterRequest2() releases it immediately.
      */
     // @infer-ignore MEMORY_LEAK_C
-    return Ns_RegisterRequest2(itPtr->interp, itPtr->servPtr->server, method, url,
+    return Ns_RegisterRequest2(interp, servPtr->server, method, url,
                                NsAdpPageProc, ns_free, adp, rflags, contextSpec);
 }
 
