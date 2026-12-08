@@ -91,6 +91,25 @@ oacs_httpport=8080 oacs_httpsport=8443 nsd -t conf/openacs-config.d -f
 Optional instance-specific settings can be placed in a `setupfile`
 sourced early by the bootstrap logic (see `00-bootstrap.tcl`).
 
+## Optional SQLite pool
+
+The SQLite driver and `smtp_sqlite` pool are disabled by default. To enable
+both, add `nsdbsqlite` to `extramodules`, for example in a setup file:
+
+```tcl
+lappend extramodules nsdbsqlite
+```
+
+For an environment override, preserve any other required extra modules:
+
+```sh
+oacs_extramodules="nsstats nsdbsqlite" nsd -t conf/openacs-config.d -f
+```
+
+This requires `nsdbsqlite.so` to be installed in `$homedir/bin`. Enabling it
+also makes `smtp_sqlite` available through `ns_db`; OpenACS's `db_*` API
+continues to use `pool1`, `pool2`, and `pool3`.
+
 ## Notes
 
 * The fragment structure is an ordering recommendation.  Only the

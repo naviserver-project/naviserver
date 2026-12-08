@@ -30,7 +30,7 @@ OpenSSL 3.1 and integrates it directly into NaviServer's driver model.
 
 This module requires NaviServer to be built with
 [const --with-openssl] and OpenSSL 4.0.2 or newer.
-OpenSSL 4.0.3 is the recommended. NaviServer's HTTP/3 support is
+OpenSSL 4.0.4 is the recommended. NaviServer's HTTP/3 support is
 based on the OpenSSL QUIC API introduced in OpenSSL 3.*, and which is
 feature complete for this server in OpenSSL 4.0.2+.
 

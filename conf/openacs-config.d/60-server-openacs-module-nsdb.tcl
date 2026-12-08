@@ -7,8 +7,11 @@ ns_section ns/server/$server/modules {
 
 # Pools available through NaviServer's ns_db API.
 ns_section ns/server/$server/db {
-    ns_param pools       pool1,pool2,pool3
-    # ns_param pools     pool1,pool2,pool3,smtp_sqlite
+    if {"nsdbsqlite" in $extramodules} {
+        ns_param pools   pool1,pool2,pool3,smtp_sqlite
+    } else {
+        ns_param pools   pool1,pool2,pool3
+    }
     ns_param defaultpool pool1
 }
 

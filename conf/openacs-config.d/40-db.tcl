@@ -48,8 +48,10 @@ ns_section ns/db/drivers {
         }
     }
 
-    # Add optionally further db drivers here
-    # ns_param sqlite nsdbsqlite.so
+    # Optional SQLite driver, enabled together with the smtp_sqlite pool.
+    if {"nsdbsqlite" in $extramodules} {
+        ns_param sqlite nsdbsqlite.so
+    }
 }
 
 
@@ -122,16 +124,18 @@ ns_section ns/db/pool/pool3 {
 }
 
 #
-# Optional pool for sqlite
+# Optional SQLite pool, disabled unless nsdbsqlite is in extramodules.
 #
-ns_section ns/db/pools {
-    ns_param smtp_sqlite "SMTP SQLite"
-}
-ns_section ns/db/pool/smtp_sqlite {
-    ns_param driver      sqlite
-    ns_param datasource  mail.db   ;# DB will be created per default under HOME/data/sqlite/
-    ns_param connections 1
-    ns_param logsqlerrors $debug
+if {"nsdbsqlite" in $extramodules} {
+    ns_section ns/db/pools {
+        ns_param smtp_sqlite "SMTP SQLite"
+    }
+    ns_section ns/db/pool/smtp_sqlite {
+        ns_param driver      sqlite
+        ns_param datasource  mail.db   ;# DB will be created per default under HOME/data/sqlite/
+        ns_param connections 1
+        ns_param logsqlerrors $debug
+    }
 }
 
 #---------------------------------------------------------------------
