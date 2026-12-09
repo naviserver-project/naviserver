@@ -1,0 +1,72 @@
+# -*- Tcl -*-
+package require tcltest 2.2
+namespace import -force ::tcltest::*
+::tcltest::configure {*}$argv
+
+test nscgi-directory-1.1 {startup creates missing mapping directories and reports creation failures} -setup {
+    set directory [file normalize [file join [temporaryDirectory] nscgi-directory-[pid]]]
+    file mkdir $directory
+    file mkdir [file join $directory existing]
+    set f [open [file join $directory existing keep.txt] w];puts $f keep;close $f
+    set root [file normalize [file join [ns_config test home] ..]]
+    set config [file join $directory config.tcl]
+    set f [open $config w]
+    puts $f [list set root $root]
+    puts $f [list set directory $directory]
+    puts $f [list set cgiModule [ns_config ns/server/test/modules nscgi]]
+    puts $f {
+        ns_section ns/parameters {
+            ns_param home $root
+            ns_param tcllibrary [file join $root tcl]
+            ns_param logdir $directory
+            ns_param logfile [file join $directory system.log]
+            ns_param pidfile [file join $directory server.pid]
+        }
+        ns_section ns/servers {ns_param cgi-test {CGI directory test}}
+        ns_section ns/server/cgi-test {ns_param serverdir $directory}
+        ns_section ns/server/cgi-test/modules {ns_param nscgi $cgiModule}
+        ns_section ns/server/cgi-test/module/nscgi {
+            ns_param map "GET /created [file join $directory created]"
+            ns_param map "POST /created [file join $directory created]"
+            ns_param map "GET /existing [file join $directory existing]"
+            ns_param map "GET /unavailable [file join $directory missing-parent child]"
+        }
+        ns_section ns/server/cgi-test/tcl {ns_param initfile [file join $root nsd init.tcl]}
+    }
+    close $f
+    set script [file join $directory command.tcl]
+    set f [open $script w]
+    puts $f [list set directory $directory]
+    puts $f {
+        set mappings [ns_server requestprocs]
+        set f [open [file join $directory result] w]
+        puts $f [list [file isdirectory [file join $directory created]] \
+                     [llength [lsearch -all -inline -glob $mappings {* /created *}]] \
+                     [file exists [file join $directory existing keep.txt]] \
+                     [llength [lsearch -all -inline -glob $mappings {* /existing *}]] \
+                     [llength [lsearch -all -inline -glob $mappings {* /unavailable *}]]]
+        close $f
+        ns_shutdown
+        vwait forever
+    }
+    close $f
+} -body {
+    set resultFile [file join $directory result]
+    if {[catch {exec -- [ns_info nsd] -c -d -t $config $script 2>@1} output options]} {
+        set errorCode [dict get $options -errorcode]
+        if {[lindex $errorCode 0] ne "CHILDKILLED"
+            || [lindex $errorCode 2] ne "SIGTERM"
+            || ![file exists $resultFile]} {
+            return -options $options $output
+        }
+    }
+    set f [open $resultFile];set result [string trim [read $f]];close $f
+    set diagnostics $output
+    list {*}$result \
+        [string match {*Error:*create directory (*missing-parent*child*) failed:*} $diagnostics] \
+        [expr {[string first {Error: nscgi:} $diagnostics] < 0}]
+} -cleanup {
+    file delete -force $directory
+} -result {1 2 1 1 0 1 1}
+
+cleanupTests

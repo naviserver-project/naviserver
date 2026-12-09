@@ -1920,7 +1920,7 @@ NextWord(char *s)
  *      None.
  *
  * Side effects:
- *      May register or re-register a mapping.
+ *      May create a configured directory and register or re-register a mapping.
  *
  *----------------------------------------------------------------------
  */
@@ -1993,9 +1993,19 @@ CgiRegister(Mod *modPtr, const char *map)
         path = NULL;
     } else {
         path = Ns_NormalizePath(&ds2, path);
-        if (Ns_PathIsAbsolute(path) == NS_FALSE || access(path, R_OK) != 0) {
+        if (Ns_PathIsAbsolute(path) == NS_FALSE) {
             Ns_Log(Error, "nscgi: invalid directory: %s", path);
             goto done;
+        }
+        if (access(path, R_OK) != 0) {
+            if (errno == ENOENT && Ns_RequireDirectory(path) != NS_OK) {
+                goto done;
+            }
+            if (access(path, R_OK) != 0) {
+                Ns_Log(Warning, "nscgi: cannot access directory '%s': %s; skipping mapping %s %s",
+                       path, strerror(errno), method, url);
+                goto done;
+            }
         }
     }
 

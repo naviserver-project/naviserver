@@ -353,6 +353,12 @@ The provided source location is registered via
 can resource the request path against this source location.
 
 
+[para] An explicit source path must be absolute. During module initialization,
+NaviServer attempts to create a missing source directory; its parent directory
+must already exist. If creation fails, an error is logged and that mapping
+is skipped. An unreadable path produces a warning and is also skipped.
+Other CGI mappings remain available.
+
 [subsection {Register CGI Handlers from a Script}]
 
 Alternatively to the registration via the configuration file, CGI
