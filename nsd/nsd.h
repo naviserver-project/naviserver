@@ -850,6 +850,11 @@ typedef struct ConnPool {
         Ns_Time  retryafter;
         Ns_Time  fullNoticeTime;
         uint64_t fullNoticeSuppressed;
+        Ns_Time  fullCaptureTime;
+        uint64_t fullCaptureSuppressed;
+        uint64_t fullCaptureSkipped;
+        int      fullCaptureWaiting;
+        bool     fullCaptureEnabled;
         int      lowwatermark;
         int      highwatermark;
         bool     rejectoverrun;

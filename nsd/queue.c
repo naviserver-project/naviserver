@@ -112,7 +112,7 @@ static int ServerListQueuedCmd(Tcl_DString *dsPtr, Tcl_Interp *interp, TCL_SIZE_
                                ConnPool *poolPtr, TCL_SIZE_T nargs)
     NS_GNUC_NONNULL(1,2,4,5);
 
-static void ServerListActive(Tcl_DString *dsPtr, ConnPool *poolPtr, bool checkforproxy)
+static void ServerListActive(Tcl_DString *dsPtr, ConnPool *poolPtr, bool checkforproxy, size_t limit)
     NS_GNUC_NONNULL(1,2);
 
 static void ServerListQueued(Tcl_DString *dsPtr, ConnPool *poolPtr)
@@ -867,6 +867,15 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
                 suppressed = poolPtr->wqueue.fullNoticeSuppressed;
                 poolPtr->wqueue.fullNoticeSuppressed = 0u;
                 poolPtr->wqueue.fullNoticeTime = *nowPtr;
+                if (poolPtr->wqueue.fullCaptureEnabled) {
+                    if (poolPtr->wqueue.fullCaptureTime.sec == 0) {
+                        poolPtr->wqueue.fullCaptureTime = *nowPtr;
+                        poolPtr->wqueue.fullCaptureWaiting = waiting;
+                        poolPtr->wqueue.fullCaptureSuppressed = suppressed;
+                    } else {
+                        poolPtr->wqueue.fullCaptureSkipped++;
+                    }
+                }
             } else {
                 poolPtr->wqueue.fullNoticeSuppressed++;
             }
@@ -1591,7 +1600,7 @@ ServerUnmapObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SIZE_T 
  *----------------------------------------------------------------------
  */
 static void
-ServerListActive(Tcl_DString *dsPtr, ConnPool *poolPtr, bool checkforproxy)
+ServerListActive(Tcl_DString *dsPtr, ConnPool *poolPtr, bool checkforproxy, size_t limit)
 {
     size_t i;
 
@@ -1599,7 +1608,7 @@ ServerListActive(Tcl_DString *dsPtr, ConnPool *poolPtr, bool checkforproxy)
     NS_NONNULL_ASSERT(poolPtr != NULL);
 
     Ns_MutexLock(&poolPtr->tqueue.lock);
-    for (i = 0u; i < poolPtr->inuse.size; i++) {
+    for (i = 0u; i < poolPtr->inuse.size && i < limit; i++) {
         Conn *connPtr = poolPtr->inuse.data[i];
         uint32_t stateValue = Ns_AtomicUint32LoadAcquire(&connPtr->state);
         if ((NsConnState)stateValue == NS_CONN_STATE_RUNNING) {
@@ -1643,9 +1652,11 @@ static int
 ServerListActiveCmd(Tcl_DString *dsPtr, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *const* objv,
                  ConnPool *poolPtr, TCL_SIZE_T nargs)
 {
-    int         result = TCL_OK, checkforproxy = (int)NS_FALSE;
+    int         result = TCL_OK, checkforproxy = (int)NS_FALSE, limit = INT_MAX;
+    Ns_ObjvValueRange range = {1, INT_MAX};
     Ns_ObjvSpec opts[] = {
         {"-checkforproxy", Ns_ObjvBool, &checkforproxy, INT2PTR(NS_TRUE)},
+        {"-limit", Ns_ObjvInt, &limit, &range},
         {NULL, NULL,  NULL, NULL}
     };
 
@@ -1657,7 +1668,7 @@ ServerListActiveCmd(Tcl_DString *dsPtr, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl
     if (Ns_ParseObjv(opts, NULL, interp, objc-nargs, objc, objv) != NS_OK) {
         result = TCL_ERROR;
     } else {
-        ServerListActive(dsPtr, poolPtr, (bool)checkforproxy);
+        ServerListActive(dsPtr, poolPtr, (bool)checkforproxy, (size_t)limit);
     }
     return result;
 }
@@ -1699,7 +1710,7 @@ ServerListAllCmd(Tcl_DString *dsPtr, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Ob
     if (Ns_ParseObjv(opts, NULL, interp, objc-nargs, objc, objv) != NS_OK) {
         result = TCL_ERROR;
     } else {
-        ServerListActive(dsPtr, poolPtr, (bool)checkforproxy);
+        ServerListActive(dsPtr, poolPtr, (bool)checkforproxy, SIZE_MAX);
         ServerListQueued(dsPtr, poolPtr);
     }
     return result;
@@ -1749,7 +1760,7 @@ NsTclServerObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tc
         SMapIdx, SMappedIdx,
         SMaxthreadsIdx, SMinthreadsIdx,
         SModulesIdx,
-        SPagedirIdx, SPoolRateLimitIdx, SPoolsIdx,
+        SPagedirIdx, SPoolFullEventIdx, SPoolRateLimitIdx, SPoolsIdx,
         SQueuedIdx,
         SRealmIdx, SRequestprocsIdx,
         SServerdirIdx, SStatsIdx,
@@ -1777,6 +1788,7 @@ NsTclServerObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tc
         {"minthreads",          (unsigned int)SMinthreadsIdx},
         {"modules",             (unsigned int)SModulesIdx},
         {"pagedir",             (unsigned int)SPagedirIdx},
+        {"poolfullevent",       (unsigned int)SPoolFullEventIdx},
         {"poolratelimit",       (unsigned int)SPoolRateLimitIdx},
         {"pools",               (unsigned int)SPoolsIdx},
         {"queued",              (unsigned int)SQueuedIdx},
@@ -2211,6 +2223,41 @@ NsTclServerObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tc
                                poolPtr->threads.current, poolPtr->threads.idle);
             Ns_MutexUnlock(&poolPtr->threads.lock);
             result = TCL_OK;
+        }
+        break;
+
+    case SPoolFullEventIdx:
+        /* A trusted Tcl consumer enables and drains one slot per pool. */
+        if (Ns_ParseObjv(NULL, NULL, interp, objc-nargs, objc, objv) == NS_OK) {
+            Ns_Time at;
+            int waiting, maxconns;
+            bool rejectoverrun;
+            uint64_t suppressed, skipped;
+
+            Ns_MutexLock(&poolPtr->wqueue.lock);
+            poolPtr->wqueue.fullCaptureEnabled = NS_TRUE;
+            at = poolPtr->wqueue.fullCaptureTime;
+            poolPtr->wqueue.fullCaptureTime.sec = 0;
+            waiting = poolPtr->wqueue.fullCaptureWaiting;
+            maxconns = poolPtr->wqueue.maxconns;
+            rejectoverrun = poolPtr->wqueue.rejectoverrun;
+            suppressed = poolPtr->wqueue.fullCaptureSuppressed;
+            skipped = poolPtr->wqueue.fullCaptureSkipped;
+            poolPtr->wqueue.fullCaptureSkipped = 0u;
+            Ns_MutexUnlock(&poolPtr->wqueue.lock);
+            if (at.sec != 0) {
+                Tcl_Obj *items[] = {
+                    Tcl_NewStringObj("at", -1), Ns_TclNewTimeObj(&at),
+                    Tcl_NewStringObj("waiting", -1), Tcl_NewIntObj(waiting),
+                    Tcl_NewStringObj("maxConnections", -1), Tcl_NewIntObj(maxconns),
+                    Tcl_NewStringObj("rejectOverrun", -1), Tcl_NewBooleanObj(rejectoverrun),
+                    Tcl_NewStringObj("suppressed", -1), Tcl_NewWideIntObj((Tcl_WideInt)suppressed),
+                    Tcl_NewStringObj("skipped", -1), Tcl_NewWideIntObj((Tcl_WideInt)skipped)
+                };
+                Tcl_SetObjResult(interp, Tcl_NewListObj((TCL_SIZE_T)(sizeof(items) / sizeof(items[0])), items));
+            }
+        } else {
+            result = TCL_ERROR;
         }
         break;
 
