@@ -1616,7 +1616,7 @@ stops execution of that ADP page}
             map {
                 type mapping
                 cardinality multimap
-                desc {Additional fastpath registration as a Tcl list: method URL ?directory?. Without a directory, normal URL-to-file resolution applies. An optional readable absolute directory is mounted at the URL prefix using a server-wide, method-independent URL-to-file mapping, as with nscgi. A final wildcard component is removed for the directory mount while remaining part of the handler pattern. Existing pagedir and default root handlers are unchanged. Filters and authorization still apply.}
+                desc {Additional fastpath registration as a Tcl list: method URL ?directory?. Without a directory, normal URL-to-file resolution applies. An optional absolute directory is mounted at the URL prefix using a server-wide, method-independent URL-to-file mapping, as with nscgi. A final wildcard component is removed for the directory mount while remaining part of the handler pattern. The directory need not exist at startup; file availability and permissions are checked when serving requests. Existing pagedir and default root handlers are unchanged. Filters and authorization still apply.}
             }
             directoryfile {
                 type list

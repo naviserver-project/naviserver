@@ -255,6 +255,7 @@ ns_section "ns/server/test/pool/emergency" {
 }
 
 ns_section "ns/server/test/fastpath" {
+    ns_param map [list GET /fastpath-late [file join [ns_config test home] fastpath-late-[pid]]]
     ns_param map {GET /fastpath-default}
     ns_param   pagedir          pages
     ns_param   directorylisting simple

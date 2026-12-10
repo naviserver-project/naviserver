@@ -249,7 +249,7 @@ RegisterMap(const char *server, const char *map)
 
         if (argc == 3) {
             path = Ns_NormalizePath(&ds, argv[2]);
-            if (Ns_PathIsAbsolute(path) == NS_FALSE || access(path, R_OK) != 0) {
+            if (Ns_PathIsAbsolute(path) == NS_FALSE) {
                 Ns_Log(Error, "fastpath[%s]: invalid mapping directory: %s", server, argv[2]);
                 valid = NS_FALSE;
             }
