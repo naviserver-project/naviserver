@@ -1867,7 +1867,10 @@ NsTclServerObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tc
         /*
          * Just for backwards compatibility
          */
-        if (nargs > 0) {
+        if (nargs > 0
+            && !(subcmd == SActiveIdx
+                 && (STREQ(Tcl_GetString(objv[objc-nargs]), "-limit")
+                     || STREQ(Tcl_GetString(objv[objc-nargs]), "-checkforproxy")))) {
             const char *last = Tcl_GetString(objv[objc-1]);
             bool        validPoolSyntax = (*last != '-');
             bool        legacy = NS_FALSE;
@@ -2245,6 +2248,7 @@ NsTclServerObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tc
             skipped = poolPtr->wqueue.fullCaptureSkipped;
             poolPtr->wqueue.fullCaptureSkipped = 0u;
             Ns_MutexUnlock(&poolPtr->wqueue.lock);
+            result = TCL_OK;
             if (at.sec != 0) {
                 Tcl_Obj *items[] = {
                     Tcl_NewStringObj("at", -1), Ns_TclNewTimeObj(&at),

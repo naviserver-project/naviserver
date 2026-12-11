@@ -226,6 +226,14 @@ test ns_server-2.0.1 {provide valid "ns_server active" argument} -body {
     ns_server active -checkforproxy
 } -match exact -result ""
 
+test ns_server-active-limit {active accepts a numeric limit with legacy syntax enabled} -body {
+    llength [ns_server active -checkforproxy -limit 1]
+} -result 0
+
+test ns_server-poolfullevent-empty {an empty mailbox is a successful read} -body {
+    ns_server poolfullevent
+} -result {}
+
 test ns_server-2.0.1 {provide invalid "ns_server active" argument} -body {
     ns_server active -dummy
 }  -returnCodes error -result {wrong # args: should be "ns_server active ?-checkforproxy? ?-limit /integer[1,MAX]/?"}
