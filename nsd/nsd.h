@@ -41,11 +41,12 @@ NS_EXTERN const char *NS_EMPTY_STRING;
 /*
  * Driver thread states.
  */
-#define NS_DRIVER_THREAD_STARTED        0x01u
-#define NS_DRIVER_THREAD_READY          0x02u
-#define NS_DRIVER_THREAD_STOPPED        0x04u
-#define NS_DRIVER_THREAD_SHUTDOWN       0x08u
-#define NS_DRIVER_THREAD_FAILED         0x10u
+#define NS_DRIVER_THREAD_STARTED          0x01u
+#define NS_DRIVER_THREAD_READY            0x02u
+#define NS_DRIVER_THREAD_STOPPED          0x04u
+#define NS_DRIVER_THREAD_SHUTDOWN         0x08u
+#define NS_DRIVER_THREAD_FAILED           0x10u
+#define NS_DRIVER_THREAD_DEFERRED_CLEANUP 0x20u
 
 /*
  * Request lifecycle state for connection introspection.
@@ -564,6 +565,7 @@ typedef struct Driver {
     unsigned int loggingFlags;          /* Logging control flags */
 
     unsigned int flags;                 /* Driver state flags. */
+    Ns_Time shutdownDeadline;           /* Absolute deadline, protected by lock. */
     Ns_Thread thread;                   /* Thread id to join on shutdown. */
     Ns_Cond cond;                       /* Cond to signal reader threads,
                                          * driver query, startup, and shutdown. */
@@ -2045,7 +2047,7 @@ NS_EXTERN void NsWriterMemStatsLog(uint64_t iter);
 NS_EXTERN void NsDriverStartSpoolers(Driver *drvPtr)
     NS_GNUC_NONNULL(1);
 
-NS_EXTERN void NsStopDrivers(void);
+NS_EXTERN void NsStopDrivers(const Ns_Time *deadlinePtr) NS_GNUC_NONNULL(1);
 NS_EXTERN void NsStopSpoolers(void);
 
 NS_EXTERN void NsWakeupDriver(const Driver *drvPtr) NS_GNUC_NONNULL(1);

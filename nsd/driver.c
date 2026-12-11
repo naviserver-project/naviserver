@@ -1894,7 +1894,7 @@ NsStartDrivers(void)
  *
  * NsStopDrivers --
  *
- *      Trigger the DriverThread to begin shutdown.
+ *      Publish the server shutdown deadline and ask the drivers to stop.
  *
  * Results:
  *      None.
@@ -1907,7 +1907,7 @@ NsStartDrivers(void)
  */
 
 void
-NsStopDrivers(void)
+NsStopDrivers(const Ns_Time *deadlinePtr)
 {
     Driver *drvPtr;
 
@@ -1917,6 +1917,7 @@ NsStopDrivers(void)
         if ((drvPtr->flags & NS_DRIVER_THREAD_STARTED)) {
             Ns_MutexLock(&drvPtr->lock);
             Ns_Log(Notice, "[driver:%s]: stopping", drvPtr->threadName);
+            drvPtr->shutdownDeadline = *deadlinePtr;
             drvPtr->flags |= NS_DRIVER_THREAD_SHUTDOWN;
             Ns_CondBroadcast(&drvPtr->cond);
             Ns_MutexUnlock(&drvPtr->lock);
@@ -2587,6 +2588,9 @@ NsWaitDriversShutdown(const Ns_Time *toPtr)
                && driverStatus == NS_OK) {
             driverStatus = Ns_CondTimedWait(&drvPtr->cond, &drvPtr->lock, toPtr);
         }
+        if ((drvPtr->flags & NS_DRIVER_THREAD_DEFERRED_CLEANUP) != 0u) {
+            status = NS_ERROR;
+        }
         Ns_MutexUnlock(&drvPtr->lock);
 
         if (driverStatus != NS_OK) {
@@ -2608,8 +2612,8 @@ NsWaitDriversShutdown(const Ns_Time *toPtr)
      * Destroy them only after every driver has completed its graceful
      * drain and its thread has been joined.
      *
-     * On timeout, retain all mappings until process termination because
-     * a driver or an outstanding request may still use them.
+     * On timeout or deferred cleanup, retain all mappings until process
+     * termination: a driver or an outstanding request may still use them.
      */
     if (status == NS_OK) {
         for (drvPtr = firstDrvPtr;
