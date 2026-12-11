@@ -16,21 +16,21 @@ test ns_server-1.0 {basic syntax: plain call} -body {
     ns_server
 } -returnCodes error \
     -result [expr {[testConstraint with_deprecated]
-                   ? {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|keepalive|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
-                   : {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
+                   ? {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|keepalive|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolfullevent|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
+                   : {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolfullevent|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
                }]
 
 test ns_server-1.1 {basic syntax: wrong argument} -body {
     ns_server ?
 } -returnCodes error \
         -result [expr {[testConstraint with_deprecated]
-                       ? {bad option "?": must be active, all, authprocs, charset, connectionratelimit, connections, filters, hosts, keepalive, logdir, map, mapped, maxthreads, minthreads, modules, pagedir, poolratelimit, pools, queued, realm, requestprocs, serverdir, stats, tcllib, threads, traces, unmap, url2file, vhostenabled, or waiting}
-                       : {bad option "?": must be active, all, authprocs, charset, connectionratelimit, connections, filters, hosts, logdir, map, mapped, maxthreads, minthreads, modules, pagedir, poolratelimit, pools, queued, realm, requestprocs, serverdir, stats, tcllib, threads, traces, unmap, url2file, vhostenabled, or waiting}
+                       ? {bad option "?": must be active, all, authprocs, charset, connectionratelimit, connections, filters, hosts, keepalive, logdir, map, mapped, maxthreads, minthreads, modules, pagedir, poolfullevent, poolratelimit, pools, queued, realm, requestprocs, serverdir, stats, tcllib, threads, traces, unmap, url2file, vhostenabled, or waiting}
+                       : {bad option "?": must be active, all, authprocs, charset, connectionratelimit, connections, filters, hosts, logdir, map, mapped, maxthreads, minthreads, modules, pagedir, poolfullevent, poolratelimit, pools, queued, realm, requestprocs, serverdir, stats, tcllib, threads, traces, unmap, url2file, vhostenabled, or waiting}
                    }]
 
 test ns_server-1.2.1 {syntax: ns_server active} -body {
     ns_server active "" -
-} -returnCodes error -result {wrong # args: should be "ns_server active ?-checkforproxy?"}
+} -returnCodes error -result {wrong # args: should be "ns_server active ?-checkforproxy? ?-limit /integer[1,MAX]/?"}
 # leading parameters not handled: {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? active ?-checkforproxy?"}
 
 test ns_server-1.2.2 {syntax: ns_server all} -body {
@@ -181,32 +181,32 @@ test ns_server-1.3.1 {plain call, option but no argument} -body {
     ns_server -pool {}
 } -returnCodes error \
     -result [expr {[testConstraint with_deprecated]
-                   ? {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|keepalive|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
-                   : {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
+                   ? {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|keepalive|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolfullevent|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
+                   : {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolfullevent|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
                }]
 
 test ns_server-1.3.2 {plain call, option but no argument} -body {
     ns_server -pool {} --
 } -returnCodes error \
     -result [expr {[testConstraint with_deprecated]
-                   ? {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|keepalive|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
-                   : {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
+                   ? {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|keepalive|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolfullevent|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
+                   : {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolfullevent|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
                }]
 
 test ns_server-1.4.1 {plain call, option but no argument} -body {
     ns_server -server test
 } -returnCodes error \
     -result [expr {[testConstraint with_deprecated]
-                   ? {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|keepalive|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
-                   : {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
+                   ? {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|keepalive|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolfullevent|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
+                   : {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolfullevent|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
                }]
 
 test ns_server-1.4.2 {plain call, option but no argument} -body {
     ns_server -server test --
 } -returnCodes error \
     -result [expr {[testConstraint with_deprecated]
-                   ? {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|keepalive|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
-                   : {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
+                   ? {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|keepalive|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolfullevent|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
+                   : {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolfullevent|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
                }]
 
 test ns_server-1.5 {provide invalid server argument} -body {
@@ -228,7 +228,7 @@ test ns_server-2.0.1 {provide valid "ns_server active" argument} -body {
 
 test ns_server-2.0.1 {provide invalid "ns_server active" argument} -body {
     ns_server active -dummy
-}  -returnCodes error -result {wrong # args: should be "ns_server active ?-checkforproxy?"}
+}  -returnCodes error -result {wrong # args: should be "ns_server active ?-checkforproxy? ?-limit /integer[1,MAX]/?"}
 # leading parameters not handled: {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? active ?-checkforproxy?"}
 
 test ns_server-2.0.3 {get values from an active connection} -setup {
