@@ -1145,7 +1145,7 @@ Ns_Main(int argc, char *const* argv, Ns_ServerInitProc *initProc)
      * First, stop the drivers and servers threads.
      */
 
-    NsStopDrivers();
+    NsStopDrivers(&timeout);
     NsStopServers(&timeout);
 
     /*
