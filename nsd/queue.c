@@ -46,9 +46,13 @@ static void ConnRun(Conn *connPtr)
 static void CreateConnThread(ConnPool *poolPtr, const ConnThreadCreateLog *logPtr)
     NS_GNUC_NONNULL(1);
 
-static void AppendConn(Tcl_DString *dsPtr, const Conn *connPtr, NsConnState state, bool checkforproxy)
+static void AppendPhaseDuration(Tcl_DString *dsPtr, NsAtomId name, uint64_t start, uint64_t end)
     NS_GNUC_NONNULL(1);
-static void AppendConnList(Tcl_DString *dsPtr, const Conn *firstPtr, NsConnState state, bool checkforproxy)
+static void AppendActiveTimings(Tcl_DString *dsPtr, Conn *connPtr)
+    NS_GNUC_NONNULL(1,2);
+static void AppendConn(Tcl_DString *dsPtr, Conn *connPtr, NsConnState state, bool checkforproxy, bool logidentifier, bool timings)
+    NS_GNUC_NONNULL(1);
+static void AppendConnList(Tcl_DString *dsPtr, Conn *firstPtr, NsConnState state, bool checkforproxy, bool logidentifier, bool timings)
     NS_GNUC_NONNULL(1);
 
 static bool neededAdditionalConnectionThreads(const ConnPool *poolPtr, int waiting, unsigned int *reasonPtr)
@@ -112,7 +116,7 @@ static int ServerListQueuedCmd(Tcl_DString *dsPtr, Tcl_Interp *interp, TCL_SIZE_
                                ConnPool *poolPtr, TCL_SIZE_T nargs)
     NS_GNUC_NONNULL(1,2,4,5);
 
-static void ServerListActive(Tcl_DString *dsPtr, ConnPool *poolPtr, bool checkforproxy, size_t limit)
+static void ServerListActive(Tcl_DString *dsPtr, ConnPool *poolPtr, bool checkforproxy, bool logidentifier, bool timings)
     NS_GNUC_NONNULL(1,2);
 
 static void ServerListQueued(Tcl_DString *dsPtr, ConnPool *poolPtr)
@@ -1600,7 +1604,7 @@ ServerUnmapObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SIZE_T 
  *----------------------------------------------------------------------
  */
 static void
-ServerListActive(Tcl_DString *dsPtr, ConnPool *poolPtr, bool checkforproxy, size_t limit)
+ServerListActive(Tcl_DString *dsPtr, ConnPool *poolPtr, bool checkforproxy, bool logidentifier, bool timings)
 {
     size_t i;
 
@@ -1608,12 +1612,12 @@ ServerListActive(Tcl_DString *dsPtr, ConnPool *poolPtr, bool checkforproxy, size
     NS_NONNULL_ASSERT(poolPtr != NULL);
 
     Ns_MutexLock(&poolPtr->tqueue.lock);
-    for (i = 0u; i < poolPtr->inuse.size && i < limit; i++) {
+    for (i = 0u; i < poolPtr->inuse.size; i++) {
         Conn *connPtr = poolPtr->inuse.data[i];
         uint32_t stateValue = Ns_AtomicUint32LoadAcquire(&connPtr->state);
         if ((NsConnState)stateValue == NS_CONN_STATE_RUNNING) {
             AppendConnList(dsPtr, connPtr, NS_CONN_STATE_RUNNING,
-                           checkforproxy);
+                           checkforproxy, logidentifier, timings);
         }
     }
     Ns_MutexUnlock(&poolPtr->tqueue.lock);
@@ -1626,7 +1630,7 @@ ServerListQueued(Tcl_DString *dsPtr, ConnPool *poolPtr)
     NS_NONNULL_ASSERT(poolPtr != NULL);
 
     Ns_MutexLock(&poolPtr->wqueue.lock);
-    AppendConnList(dsPtr, poolPtr->wqueue.wait.firstPtr, NS_CONN_STATE_QUEUED, NS_FALSE);
+    AppendConnList(dsPtr, poolPtr->wqueue.wait.firstPtr, NS_CONN_STATE_QUEUED, NS_FALSE, NS_FALSE, NS_FALSE);
     Ns_MutexUnlock(&poolPtr->wqueue.lock);
 }
 
@@ -1652,11 +1656,11 @@ static int
 ServerListActiveCmd(Tcl_DString *dsPtr, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *const* objv,
                  ConnPool *poolPtr, TCL_SIZE_T nargs)
 {
-    int         result = TCL_OK, checkforproxy = (int)NS_FALSE, limit = INT_MAX;
-    Ns_ObjvValueRange range = {1, INT_MAX};
+    int         result = TCL_OK, checkforproxy = (int)NS_FALSE, logidentifier = 0, timings = 0;
     Ns_ObjvSpec opts[] = {
         {"-checkforproxy", Ns_ObjvBool, &checkforproxy, INT2PTR(NS_TRUE)},
-        {"-limit", Ns_ObjvInt, &limit, &range},
+        {"-logidentifier", Ns_ObjvBool, &logidentifier, INT2PTR(NS_TRUE)},
+        {"-timings", Ns_ObjvBool, &timings, INT2PTR(NS_TRUE)},
         {NULL, NULL,  NULL, NULL}
     };
 
@@ -1668,7 +1672,7 @@ ServerListActiveCmd(Tcl_DString *dsPtr, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl
     if (Ns_ParseObjv(opts, NULL, interp, objc-nargs, objc, objv) != NS_OK) {
         result = TCL_ERROR;
     } else {
-        ServerListActive(dsPtr, poolPtr, (bool)checkforproxy, (size_t)limit);
+        ServerListActive(dsPtr, poolPtr, (bool)checkforproxy, (bool)logidentifier, (bool)timings);
     }
     return result;
 }
@@ -1710,7 +1714,7 @@ ServerListAllCmd(Tcl_DString *dsPtr, Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Ob
     if (Ns_ParseObjv(opts, NULL, interp, objc-nargs, objc, objv) != NS_OK) {
         result = TCL_ERROR;
     } else {
-        ServerListActive(dsPtr, poolPtr, (bool)checkforproxy, SIZE_MAX);
+        ServerListActive(dsPtr, poolPtr, (bool)checkforproxy, NS_FALSE, NS_FALSE);
         ServerListQueued(dsPtr, poolPtr);
     }
     return result;
@@ -1869,8 +1873,9 @@ NsTclServerObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tc
          */
         if (nargs > 0
             && !(subcmd == SActiveIdx
-                 && (STREQ(Tcl_GetString(objv[objc-nargs]), "-limit")
-                     || STREQ(Tcl_GetString(objv[objc-nargs]), "-checkforproxy")))) {
+                 && (STREQ(Tcl_GetString(objv[objc-nargs]), "-checkforproxy")
+                     || STREQ(Tcl_GetString(objv[objc-nargs]), "-logidentifier")
+                     || STREQ(Tcl_GetString(objv[objc-nargs]), "-timings")))) {
             const char *last = Tcl_GetString(objv[objc-1]);
             bool        validPoolSyntax = (*last != '-');
             bool        legacy = NS_FALSE;
@@ -2232,9 +2237,9 @@ NsTclServerObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tc
     case SPoolFullEventIdx:
         /* A trusted Tcl consumer enables and drains one slot per pool. */
         if (Ns_ParseObjv(NULL, NULL, interp, objc-nargs, objc, objv) == NS_OK) {
-            Ns_Time at;
-            int waiting, maxconns;
-            bool rejectoverrun;
+            Ns_Time  at;
+            int      waiting, maxconns;
+            bool     rejectoverrun;
             uint64_t suppressed, skipped;
 
             Ns_MutexLock(&poolPtr->wqueue.lock);
@@ -2488,7 +2493,7 @@ NsConnArgProc(Tcl_DString *dsPtr, const void *arg)
             if (argPtr->connPtr != NULL) {
                 uint32_t stateValue = Ns_AtomicUint32LoadAcquire(&connPtr->state);
 
-                AppendConn(dsPtr, connPtr, (NsConnState)stateValue, NS_FALSE);
+                AppendConn(dsPtr, connPtr, (NsConnState)stateValue, NS_FALSE, NS_FALSE, NS_FALSE);
             } else {
                 Tcl_DStringAppendElement(dsPtr, NS_EMPTY_STRING);
             }
@@ -2517,13 +2522,15 @@ NsConnArgProc(Tcl_DString *dsPtr, const void *arg)
  *
  *----------------------------------------------------------------------
  */
+#define CONN_LOG_IDENTIFIER_FORMAT "-conn:%s:%s:%" PRIuPTR ":%" PRIuPTR "-"
+
 static void
 ConnThreadSetName(const char *server, const char *pool, uintptr_t threadId, uintptr_t connId)
 {
     NS_NONNULL_ASSERT(server != NULL);
     NS_NONNULL_ASSERT(pool != NULL);
 
-    Ns_ThreadSetName("-conn:%s:%s:%" PRIuPTR ":%" PRIuPTR "-",
+    Ns_ThreadSetName(CONN_LOG_IDENTIFIER_FORMAT,
                      server, NsPoolName(pool), threadId, connId);
 }
 
@@ -2853,6 +2860,7 @@ NsConnThread(void *arg)
                  * Everything is supplied, run the request. ConnRun()
                  * closes finally the connection.
                  */
+                connPtr->logThreadId = threadId;
                 ConnThreadSetName(servPtr->server, poolPtr->pool, threadId, connPtr->id);
 
                 if (Ns_LogSeverityEnabled(Ns_LogMemoryDebug)) {
@@ -3210,6 +3218,8 @@ ConnRun(Conn *connPtr)
      * Connection initialization is complete. Publish this transition.  before
      * invoking request-processing callbacks.
      */
+    Ns_AtomicUint64StoreRelease(&connPtr->activeRunStart, 0u);
+    Ns_AtomicUint64StoreRelease(&connPtr->activeWorkEnd, 0u);
     Ns_AtomicUint32StoreRelease(&connPtr->state, (uint32_t)NS_CONN_STATE_RUNNING);
 
     if (sockPtr->drvPtr->requestProc != NULL) {
@@ -3217,6 +3227,7 @@ ConnRun(Conn *connPtr)
          * Run the driver's private handler
          */
         Ns_GetTime(&connPtr->filterDoneTime);
+        Ns_AtomicUint64StoreRelease(&connPtr->activeRunStart, (uint64_t)Ns_TimeToMicroseconds(&connPtr->filterDoneTime));
         processingStage = "driver request handler";
         status = (*sockPtr->drvPtr->requestProc)(sockPtr->drvPtr->arg, conn);
 
@@ -3227,6 +3238,7 @@ ConnRun(Conn *connPtr)
          * Run proxy request
          */
         Ns_GetTime(&connPtr->filterDoneTime);
+        Ns_AtomicUint64StoreRelease(&connPtr->activeRunStart, (uint64_t)Ns_TimeToMicroseconds(&connPtr->filterDoneTime));
         processingStage = "proxy request handler";
         status = NsConnRunProxyRequest((Ns_Conn *) connPtr);
 
@@ -3267,6 +3279,7 @@ ConnRun(Conn *connPtr)
                     /*
                      * Run the actual request
                      */
+                    Ns_AtomicUint64StoreRelease(&connPtr->activeRunStart, (uint64_t)Ns_TimeToMicroseconds(&connPtr->filterDoneTime));
                     processingStage = "request handler";
                     status = Ns_ConnRunRequest(conn);
                 }
@@ -3311,6 +3324,7 @@ ConnRun(Conn *connPtr)
      * Update run time statistics to make these usable for traces (e.g. access log).
      */
     NsConnTimeStatsUpdate(conn);
+    Ns_AtomicUint64StoreRelease(&connPtr->activeWorkEnd, (uint64_t)Ns_TimeToMicroseconds(&connPtr->runDoneTime));
 
     if ((status == NS_OK) || (status == NS_FILTER_RETURN)) {
         status = NsRunFilters(conn, NS_FILTER_TRACE);
@@ -3518,7 +3532,89 @@ CreateConnThread(ConnPool *poolPtr, const ConnThreadCreateLog *logPtr)
     }
 }
 
-
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * AppendPhaseDuration --
+ *
+ *      Append a named duration in seconds from two microsecond timestamps.
+ *      Clamp a negative duration to zero.
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Appends a key and value to dsPtr.
+ *
+ *----------------------------------------------------------------------
+ */
+static void
+AppendPhaseDuration(Tcl_DString *dsPtr, NsAtomId name, uint64_t start, uint64_t end)
+{
+    uint64_t elapsed = end >= start ? end - start : 0u;
+    Ns_Time  duration = {
+        (time_t)(elapsed / UINT64_C(1000000)),
+        (long)(elapsed % UINT64_C(1000000))
+    };
+
+    Tcl_DStringAppend(dsPtr, " ", 1);
+    Ns_DStringAppendAtom(dsPtr, name);
+    Tcl_DStringAppend(dsPtr, " ", 1);
+    Ns_DStringAppendTime(dsPtr, &duration);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * AppendActiveTimings --
+ *
+ *      Append the current phase and partial queue, filter, and run durations
+ *      for an active request. The caller holds the pool thread-queue lock.
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Appends a timing dictionary to dsPtr.
+ *
+ *----------------------------------------------------------------------
+ */
+static void
+AppendActiveTimings(Tcl_DString *dsPtr, Conn *connPtr)
+{
+    /*
+     * Dequeue time is published with the running state. The worker publishes
+     * the later boundaries separately while the request is visible.
+     */
+    uint64_t workEnd = Ns_AtomicUint64LoadAcquire(&connPtr->activeWorkEnd);
+    uint64_t runStart = Ns_AtomicUint64LoadAcquire(&connPtr->activeRunStart);
+    uint64_t dequeued = (uint64_t)Ns_TimeToMicroseconds(&connPtr->requestDequeueTime);
+    uint64_t queued = (uint64_t)Ns_TimeToMicroseconds(&connPtr->requestQueueTime);
+    uint64_t end, filterEnd;
+    Ns_Time  now;
+
+    Ns_GetTime(&now);
+    end = workEnd != 0u ? workEnd : (uint64_t)Ns_TimeToMicroseconds(&now);
+    filterEnd = runStart != 0u ? runStart : end;
+
+    Tcl_DStringStartSublist(dsPtr);
+    Ns_DStringAppendAtom(dsPtr, NS_ATOM_phase);
+    Tcl_DStringAppend(dsPtr, " ", 1);
+    Ns_DStringAppendAtom(dsPtr, workEnd != 0u ? NS_ATOM_finishing
+                     : runStart != 0u ? NS_ATOM_run : NS_ATOM_filter);
+    AppendPhaseDuration(dsPtr, NS_ATOM_queue, queued, dequeued);
+    AppendPhaseDuration(dsPtr, NS_ATOM_filter, dequeued, filterEnd);
+    if (runStart != 0u) {
+        AppendPhaseDuration(dsPtr, NS_ATOM_run, runStart, end);
+    } else {
+        Tcl_DStringAppend(dsPtr, " ", 1);
+        Ns_DStringAppendAtom(dsPtr, NS_ATOM_run);
+        Tcl_DStringAppend(dsPtr, " {}", 3);
+    }
+    Tcl_DStringEndSublist(dsPtr);
+}
+
 /*
  *----------------------------------------------------------------------
  *
@@ -3534,9 +3630,8 @@ CreateConnThread(ConnPool *poolPtr, const ConnThreadCreateLog *logPtr)
  *
  *----------------------------------------------------------------------
  */
-
 static void
-AppendConn(Tcl_DString *dsPtr, const Conn *connPtr, NsConnState state, bool checkforproxy)
+AppendConn(Tcl_DString *dsPtr, Conn *connPtr, NsConnState state, bool checkforproxy, bool logidentifier, bool timings)
 {
     Ns_Time now, diff;
 
@@ -3596,13 +3691,27 @@ AppendConn(Tcl_DString *dsPtr, const Conn *connPtr, NsConnState state, bool chec
         Ns_DStringAppendTime(dsPtr, &diff);
         Ns_DStringPrintf(dsPtr, " %" PRIuz, connPtr->nContentSent);
 
+        if (logidentifier) {
+            char            identifier[NS_THREAD_NAMESIZE];
+            const ConnPool *poolPtr = connPtr->poolPtr;
+            int             length = snprintf(identifier, sizeof(identifier), CONN_LOG_IDENTIFIER_FORMAT,
+                                              poolPtr->servPtr->server, NsPoolName(poolPtr->pool),
+                                              connPtr->logThreadId, connPtr->id);
+            
+            Tcl_DStringAppendElement(dsPtr, length > 0 && (size_t)length < sizeof(identifier)
+                                     ? identifier : NS_EMPTY_STRING);
+        }
+
+        if (timings) {
+            AppendActiveTimings(dsPtr, connPtr);
+        }
         Tcl_DStringEndSublist(dsPtr);
     } else {
         Tcl_DStringAppendElement(dsPtr, NS_EMPTY_STRING);
     }
 }
 
-
+
 /*
  *----------------------------------------------------------------------
  *
@@ -3618,14 +3727,13 @@ AppendConn(Tcl_DString *dsPtr, const Conn *connPtr, NsConnState state, bool chec
  *
  *----------------------------------------------------------------------
  */
-
 static void
-AppendConnList(Tcl_DString *dsPtr, const Conn *firstPtr, NsConnState state, bool checkforproxy)
+AppendConnList(Tcl_DString *dsPtr, Conn *firstPtr, NsConnState state, bool checkforproxy, bool logidentifier, bool timings)
 {
     NS_NONNULL_ASSERT(dsPtr != NULL);
 
     while (firstPtr != NULL) {
-        AppendConn(dsPtr, firstPtr, state, checkforproxy);
+        AppendConn(dsPtr, firstPtr, state, checkforproxy, logidentifier, timings);
         firstPtr = firstPtr->nextPtr;
     }
 }

@@ -413,7 +413,6 @@ Ns_AbsoluteTime(Ns_Time *absPtr, Ns_Time *adjPtr)
  *
  *----------------------------------------------------------------------
  */
-
 const Ns_Time *
 Ns_RelativeTime(Ns_Time *relTimePtr, const Ns_Time *absoluteTimePtr)
 {
@@ -432,7 +431,8 @@ Ns_RelativeTime(Ns_Time *relTimePtr, const Ns_Time *absoluteTimePtr)
     }
     return resultTimePtr;
 }
-
+
+
 /*
  *----------------------------------------------------------------------
  *
@@ -466,6 +466,34 @@ Ns_TimeToMilliseconds(const Ns_Time *timePtr)
     }
 
     return result;
+}
+
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * Ns_TimeToMicroseconds --
+ *
+ *      Convert Ns_Time to signed microseconds.
+ *
+ * Results:
+ *      Time in microseconds.
+ *
+ * Side effects:
+ *      None.
+ *
+ *----------------------------------------------------------------------
+ */
+int64_t
+Ns_TimeToMicroseconds(const Ns_Time *timePtr)
+{
+    int64_t seconds;
+
+    NS_NONNULL_ASSERT(timePtr != NULL);
+
+    seconds = (int64_t)timePtr->sec * INT64_C(1000000);
+
+    return timePtr->sec >= 0 ? seconds + timePtr->usec : seconds - timePtr->usec;
 }
 
 /*

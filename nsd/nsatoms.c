@@ -389,10 +389,12 @@ InitCoreAtomSpecs(void)
     atoms[NS_ATOM_extraheaders].name     = "extraheaders";   atoms[NS_ATOM_extraheaders].len = 12;
     atoms[NS_ATOM_file].name             = "file";           atoms[NS_ATOM_file].len = 4;
     atoms[NS_ATOM_filename].name         = "filename";       atoms[NS_ATOM_filename].len = 8;
+    atoms[NS_ATOM_filter].name           = "filter";         atoms[NS_ATOM_filter].len = 6;
     atoms[NS_ATOM_filterTime].name       = "filterTime";     atoms[NS_ATOM_filterTime].len = 10;
     atoms[NS_ATOM_fin].name              = "fin";            atoms[NS_ATOM_fin].len = 3;
     atoms[NS_ATOM_final].name            = "final";          atoms[NS_ATOM_final].len = 5;
     atoms[NS_ATOM_fingerprint].name      = "fingerprint";    atoms[NS_ATOM_fingerprint].len = 11;
+    atoms[NS_ATOM_finishing].name        = "finishing";      atoms[NS_ATOM_finishing].len = 9;
     atoms[NS_ATOM_firstline].name        = "firstline";      atoms[NS_ATOM_firstline].len = 9;
     atoms[NS_ATOM_flags].name            = "flags";          atoms[NS_ATOM_flags].len = 5;
     atoms[NS_ATOM_format].name           = "format";         atoms[NS_ATOM_format].len = 6;
@@ -466,6 +468,7 @@ InitCoreAtomSpecs(void)
     atoms[NS_ATOM_peerAddress].name      = "peerAddress";    atoms[NS_ATOM_peerAddress].len = 11;
     atoms[NS_ATOM_pem].name              = "pem";            atoms[NS_ATOM_pem].len = 3;
     atoms[NS_ATOM_pending].name          = "pending";        atoms[NS_ATOM_pending].len = 7;
+    atoms[NS_ATOM_phase].name            = "phase";          atoms[NS_ATOM_phase].len = 5;
     atoms[NS_ATOM_phaseTimingAvailable].name = "phaseTimingAvailable"; atoms[NS_ATOM_phaseTimingAvailable].len = 20;
     atoms[NS_ATOM_phaseTimingReason].name = "phaseTimingReason"; atoms[NS_ATOM_phaseTimingReason].len = 17;
     atoms[NS_ATOM_phrase].name           = "phrase";         atoms[NS_ATOM_phrase].len = 6;
@@ -484,6 +487,7 @@ InitCoreAtomSpecs(void)
     atoms[NS_ATOM_proxied].name          = "proxied";        atoms[NS_ATOM_proxied].len = 7;
     atoms[NS_ATOM_public].name           = "public";         atoms[NS_ATOM_public].len = 6;
     atoms[NS_ATOM_query].name            = "query";          atoms[NS_ATOM_query].len = 5;
+    atoms[NS_ATOM_queue].name            = "queue";          atoms[NS_ATOM_queue].len = 5;
     atoms[NS_ATOM_queueTime].name        = "queueTime";      atoms[NS_ATOM_queueTime].len = 9;
     atoms[NS_ATOM_queued].name           = "queued";         atoms[NS_ATOM_queued].len = 6;
     atoms[NS_ATOM_quic].name             = "quic";           atoms[NS_ATOM_quic].len = 4;
@@ -516,6 +520,7 @@ InitCoreAtomSpecs(void)
     atoms[NS_ATOM_responseBytes].name    = "responseBytes";  atoms[NS_ATOM_responseBytes].len = 13;
     atoms[NS_ATOM_rows].name             = "rows";           atoms[NS_ATOM_rows].len = 4;
     atoms[NS_ATOM_rsa].name              = "rsa";            atoms[NS_ATOM_rsa].len = 3;
+    atoms[NS_ATOM_run].name              = "run";            atoms[NS_ATOM_run].len = 3;
     atoms[NS_ATOM_runTime].name          = "runTime";        atoms[NS_ATOM_runTime].len = 7;
     atoms[NS_ATOM_running].name          = "running";        atoms[NS_ATOM_running].len = 7;
     atoms[NS_ATOM_runtimeVersionNumber].name = "runtimeVersionNumber"; atoms[NS_ATOM_runtimeVersionNumber].len = 20;

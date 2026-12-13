@@ -1609,6 +1609,7 @@ NS_EXTERN const Ns_Time *Ns_RelativeTime(Ns_Time *relTimePtr, const Ns_Time *tim
 NS_EXTERN long Ns_DiffTime(const Ns_Time *t1, const Ns_Time *t0, Ns_Time *resultPtr)
   NS_GNUC_NONNULL(1,2);
 NS_EXTERN time_t Ns_TimeToMilliseconds(const Ns_Time *timePtr)  NS_GNUC_NONNULL(1) NS_GNUC_PURE;
+NS_EXTERN int64_t Ns_TimeToMicroseconds(const Ns_Time *timePtr)  NS_GNUC_NONNULL(1) NS_GNUC_PURE;
 
 /*
  * tls.c:

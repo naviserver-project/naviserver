@@ -693,6 +693,8 @@ CreatePool(NsServer *servPtr, const char *pool)
         connPtr->nextPtr = (n + 1 < maxconns) ? &connBufPtr[n + 1] : NULL;
 
         Ns_AtomicUint32Init(&connPtr->state, (uint32_t)NS_CONN_STATE_PREPARING);
+        Ns_AtomicUint64Init(&connPtr->activeRunStart, 0u);
+        Ns_AtomicUint64Init(&connPtr->activeWorkEnd, 0u);
 
         if (servPtr->compress.enable
             && servPtr->compress.preinit) {

@@ -348,6 +348,12 @@ typedef enum {
     NS_ATOM_userAgent,
     NS_ATOM_views,
 
+    NS_ATOM_filter,
+    NS_ATOM_finishing,
+    NS_ATOM_phase,
+    NS_ATOM_queue,
+    NS_ATOM_run,
+
     /* end marker */
     NS_ATOM__CORE_MAX
 } NsCoreAtomId;
@@ -373,6 +379,7 @@ NS_EXTERN NsAtomId     NsAtomMax(void) NS_GNUC_PURE;
  */
 NS_EXTERN Tcl_Obj     *NsAtomObj(NsAtomId id);
 NS_EXTERN const char  *NsAtomName(NsAtomId id, TCL_SIZE_T *lenPtr);
+NS_EXTERN char        *Ns_DStringAppendAtom(Tcl_DString *dsPtr, NsAtomId id) NS_GNUC_NONNULL(1);
 
 /*
  * Register a new global atom during startup (before NsAtomSeal()).

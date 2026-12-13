@@ -30,7 +30,7 @@ test ns_server-1.1 {basic syntax: wrong argument} -body {
 
 test ns_server-1.2.1 {syntax: ns_server active} -body {
     ns_server active "" -
-} -returnCodes error -result {wrong # args: should be "ns_server active ?-checkforproxy? ?-limit /integer[1,MAX]/?"}
+} -returnCodes error -result {wrong # args: should be "ns_server active ?-checkforproxy? ?-logidentifier? ?-timings?"}
 # leading parameters not handled: {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? active ?-checkforproxy?"}
 
 test ns_server-1.2.2 {syntax: ns_server all} -body {
@@ -226,8 +226,8 @@ test ns_server-2.0.1 {provide valid "ns_server active" argument} -body {
     ns_server active -checkforproxy
 } -match exact -result ""
 
-test ns_server-active-limit {active accepts a numeric limit with legacy syntax enabled} -body {
-    llength [ns_server active -checkforproxy -limit 1]
+test ns_server-active-options {active accepts timing and identifier options with legacy syntax enabled} -body {
+    llength [ns_server active -checkforproxy -logidentifier -timings]
 } -result 0
 
 test ns_server-poolfullevent-empty {an empty mailbox is a successful read} -body {
@@ -236,7 +236,7 @@ test ns_server-poolfullevent-empty {an empty mailbox is a successful read} -body
 
 test ns_server-2.0.1 {provide invalid "ns_server active" argument} -body {
     ns_server active -dummy
-}  -returnCodes error -result {wrong # args: should be "ns_server active ?-checkforproxy? ?-limit /integer[1,MAX]/?"}
+}  -returnCodes error -result {wrong # args: should be "ns_server active ?-checkforproxy? ?-logidentifier? ?-timings?"}
 # leading parameters not handled: {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? active ?-checkforproxy?"}
 
 test ns_server-2.0.3 {get values from an active connection} -setup {
@@ -248,6 +248,24 @@ test ns_server-2.0.3 {get values from an active connection} -setup {
 } -cleanup {
     ns_unregister_op GET /run
 } -match glob -result "200 *cns*running GET /run *"
+
+test ns_server-active-timings {active reports queue, filter and partial handler times} -setup {
+    ns_register_proc GET /run-timings {
+        set row [lindex [ns_server active -timings -logidentifier] 0]
+        set timings [lindex $row 8]
+        set valid [expr {[llength $row] == 9
+            && [dict get $timings phase] eq "run"
+            && [dict get $timings queue] >= 0
+            && [dict get $timings filter] >= 0
+            && [dict get $timings run] >= 0
+            && [string match {-conn:*-} [lindex $row 7]]}]
+        ns_return 200 text/plain $valid
+    }
+} -body {
+    nstest::http -http 1.1 -getbody 1 GET /run-timings
+} -cleanup {
+    ns_unregister_op GET /run-timings
+} -result {200 1}
 
 test ns_server-2.0.4.1 {get values from an active connection with -checkforproxy} -setup {
     ns_register_proc GET /run {

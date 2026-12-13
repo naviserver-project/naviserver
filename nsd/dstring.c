@@ -531,6 +531,32 @@ Ns_DStringAppendEscaped(Tcl_DString *dsPtr, const char *inputString)
     return dsPtr->string;
 }
 
+/*
+ *----------------------------------------------------------------------
+ *
+ * Ns_DStringAppendAtom --
+ *
+ *      Append an atom name using its stored length. The caller supplies
+ *      any list separators or quoting.
+ *
+ * Results:
+ *      Pointer to the current dstring value.
+ *
+ * Side effects:
+ *      Appends the atom name to dsPtr.
+ *
+ *----------------------------------------------------------------------
+ */
+char *
+Ns_DStringAppendAtom(Tcl_DString *dsPtr, NsAtomId id)
+{
+    TCL_SIZE_T length;
+    const char *name = NsAtomName(id, &length);
+
+    return Tcl_DStringAppend(dsPtr, name, length);
+}
+
+
 /*----------------------------------------------------------------------
  *
  * Ns_DStringAppendTime --

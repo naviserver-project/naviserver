@@ -300,6 +300,8 @@ of [cmd "ns_conn location"].
 	[opt [option "-pool [arg value]"]] \
 	[cmd active] \
 	[opt [option "-checkforproxy"]] \
+	[opt [option "-logidentifier"]] \
+	[opt [option "-timings"]] \
 	]
 [call [cmd ns_server] \
 	[opt [option "-server [arg server]"]] \
@@ -316,9 +318,19 @@ of [cmd "ns_conn location"].
 These three commands return information about queued or running
 requests. For every request the command returns a list containing
 connection id, the peer address, state ("running" or "queued"), the
-request (HTTP method and url), running time, and bytes sent. The
+request (HTTP method and url), elapsed time since queue entry, and bytes sent. The
 sub-command [arg all] returns the union of the running and queued
 requests.
+
+[para] The [cmd active] subcommand supports [option -logidentifier] to append the full
+connection identifier as used in logs. The [option -timings] option appends
+a dictionary after the identifier, if requested, or after bytes sent otherwise.
+The dictionary contains [const phase] ([const filter], [const run], or
+[const finishing]) and the durations [const queue], [const filter], and
+[const run] in seconds. The current phase reports elapsed time so far.
+The run duration is empty until a handler starts. The filter duration includes
+worker preparation and authorization. Timings are sampled while the request
+is active.
 
 [para] When option [option -checkforproxy] is given, it tries to
 return the peer address from "x-forwarded-for" header field. If this
