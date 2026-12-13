@@ -46,7 +46,7 @@ static void ConnRun(Conn *connPtr)
 static void CreateConnThread(ConnPool *poolPtr, const ConnThreadCreateLog *logPtr)
     NS_GNUC_NONNULL(1);
 
-static void AppendPhaseDuration(Tcl_DString *dsPtr, NsAtomId name, uint64_t start, uint64_t end)
+static void AppendPhaseDuration(Tcl_Obj *listObj, NsAtomId name, uint64_t start, uint64_t end)
     NS_GNUC_NONNULL(1);
 static void AppendActiveTimings(Tcl_DString *dsPtr, Conn *connPtr)
     NS_GNUC_NONNULL(1,2);
@@ -3545,12 +3545,12 @@ CreateConnThread(ConnPool *poolPtr, const ConnThreadCreateLog *logPtr)
  *      None.
  *
  * Side effects:
- *      Appends a key and value to dsPtr.
+ *      Appends a key and value to listObj.
  *
  *----------------------------------------------------------------------
  */
 static void
-AppendPhaseDuration(Tcl_DString *dsPtr, NsAtomId name, uint64_t start, uint64_t end)
+AppendPhaseDuration(Tcl_Obj *listObj, NsAtomId name, uint64_t start, uint64_t end)
 {
     uint64_t elapsed = end >= start ? end - start : 0u;
     Ns_Time  duration = {
@@ -3558,10 +3558,13 @@ AppendPhaseDuration(Tcl_DString *dsPtr, NsAtomId name, uint64_t start, uint64_t 
         (long)(elapsed % UINT64_C(1000000))
     };
 
-    Tcl_DStringAppend(dsPtr, " ", 1);
-    Ns_DStringAppendAtom(dsPtr, name);
-    Tcl_DStringAppend(dsPtr, " ", 1);
-    Ns_DStringAppendTime(dsPtr, &duration);
+    Tcl_DString value;
+
+    Tcl_DStringInit(&value);
+    Ns_DStringAppendTime(&value, &duration);
+    Tcl_ListObjAppendElement(NULL, listObj, NsAtomObj(name));
+    Tcl_ListObjAppendElement(NULL, listObj, Tcl_NewStringObj(value.string, value.length));
+    Tcl_DStringFree(&value);
 }
 
 /*
@@ -3593,26 +3596,25 @@ AppendActiveTimings(Tcl_DString *dsPtr, Conn *connPtr)
     uint64_t queued = (uint64_t)Ns_TimeToMicroseconds(&connPtr->requestQueueTime);
     uint64_t end, filterEnd;
     Ns_Time  now;
+    Tcl_Obj *timingList = Tcl_NewListObj(0, NULL);
 
     Ns_GetTime(&now);
     end = workEnd != 0u ? workEnd : (uint64_t)Ns_TimeToMicroseconds(&now);
     filterEnd = runStart != 0u ? runStart : end;
 
-    Tcl_DStringStartSublist(dsPtr);
-    Ns_DStringAppendAtom(dsPtr, NS_ATOM_phase);
-    Tcl_DStringAppend(dsPtr, " ", 1);
-    Ns_DStringAppendAtom(dsPtr, workEnd != 0u ? NS_ATOM_finishing
-                     : runStart != 0u ? NS_ATOM_run : NS_ATOM_filter);
-    AppendPhaseDuration(dsPtr, NS_ATOM_queue, queued, dequeued);
-    AppendPhaseDuration(dsPtr, NS_ATOM_filter, dequeued, filterEnd);
+    Tcl_ListObjAppendElement(NULL, timingList, NsAtomObj(NS_ATOM_phase));
+    Tcl_ListObjAppendElement(NULL, timingList, NsAtomObj(workEnd != 0u ? NS_ATOM_finishing
+                            : runStart != 0u ? NS_ATOM_run : NS_ATOM_filter));
+    AppendPhaseDuration(timingList, NS_ATOM_queue, queued, dequeued);
+    AppendPhaseDuration(timingList, NS_ATOM_filter, dequeued, filterEnd);
     if (runStart != 0u) {
-        AppendPhaseDuration(dsPtr, NS_ATOM_run, runStart, end);
+        AppendPhaseDuration(timingList, NS_ATOM_run, runStart, end);
     } else {
-        Tcl_DStringAppend(dsPtr, " ", 1);
-        Ns_DStringAppendAtom(dsPtr, NS_ATOM_run);
-        Tcl_DStringAppend(dsPtr, " {}", 3);
+        Tcl_ListObjAppendElement(NULL, timingList, NsAtomObj(NS_ATOM_run));
+        Tcl_ListObjAppendElement(NULL, timingList, NsAtomObj(NS_ATOM_EMPTY));
     }
-    Tcl_DStringEndSublist(dsPtr);
+    Tcl_DStringAppendElement(dsPtr, Tcl_GetString(timingList));
+    Tcl_DecrRefCount(timingList);
 }
 
 /*
