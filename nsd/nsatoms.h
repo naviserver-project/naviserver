@@ -351,6 +351,7 @@ typedef enum {
     NS_ATOM_filter,
     NS_ATOM_finishing,
     NS_ATOM_phase,
+    NS_ATOM_preparing,
     NS_ATOM_queue,
     NS_ATOM_run,
 

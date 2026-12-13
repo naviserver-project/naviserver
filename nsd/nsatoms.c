@@ -476,6 +476,7 @@ InitCoreAtomSpecs(void)
     atoms[NS_ATOM_pool].name             = "pool";           atoms[NS_ATOM_pool].len = 4;
     atoms[NS_ATOM_port].name             = "port";           atoms[NS_ATOM_port].len = 4;
     atoms[NS_ATOM_port].name             = "port";           atoms[NS_ATOM_port].len = 4;
+    atoms[NS_ATOM_preparing].name        = "preparing";      atoms[NS_ATOM_preparing].len = 9;
     atoms[NS_ATOM_prefix].name           = "prefix";         atoms[NS_ATOM_prefix].len = 6;
     atoms[NS_ATOM_preload].name          = "preload";        atoms[NS_ATOM_preload].len = 7;
     atoms[NS_ATOM_present].name          = "present";        atoms[NS_ATOM_present].len = 7;

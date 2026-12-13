@@ -3645,12 +3645,12 @@ AppendConn(Tcl_DString *dsPtr, Conn *connPtr, NsConnState state, bool checkforpr
      * Other states retain the same record layout using placeholders.
      */
     if (connPtr != NULL) {
-        const char *stateString =
-            state == NS_CONN_STATE_QUEUED ? "queued"
-            : state == NS_CONN_STATE_PREPARING ? "preparing"
-            : state == NS_CONN_STATE_RUNNING ? "running"
-            : state == NS_CONN_STATE_FINISHING ? "finishing"
-            : "unknown";
+        NsAtomId stateAtom =
+            state == NS_CONN_STATE_QUEUED ? NS_ATOM_queued
+            : state == NS_CONN_STATE_PREPARING ? NS_ATOM_preparing
+            : state == NS_CONN_STATE_RUNNING ? NS_ATOM_running
+            : state == NS_CONN_STATE_FINISHING ? NS_ATOM_finishing
+            : NS_ATOM_unknown;
 
         Tcl_DStringStartSublist(dsPtr);
 
@@ -3670,20 +3670,23 @@ AppendConn(Tcl_DString *dsPtr, Conn *connPtr, NsConnState state, bool checkforpr
             }
             Tcl_DStringAppendElement(dsPtr, p);
         } else {
-            Tcl_DStringAppendElement(dsPtr, "unknown");  /* id */
-            Tcl_DStringAppendElement(dsPtr, "unknown");  /* peer */
+            Ns_DStringAppendAtom(dsPtr, NS_ATOM_unknown);  /* id */
+            Tcl_DStringAppend(dsPtr, " ", 1);
+            Ns_DStringAppendAtom(dsPtr, NS_ATOM_unknown);  /* peer */
         }
 
-        Tcl_DStringAppendElement(dsPtr, stateString);
+        Tcl_DStringAppend(dsPtr, " ", 1);
+        Ns_DStringAppendAtom(dsPtr, stateAtom);
 
         if (state == NS_CONN_STATE_RUNNING
             && connPtr->request.line != NULL) {
             Tcl_DStringAppendElement(dsPtr, (connPtr->request.method != NULL) ? connPtr->request.method : "?");
             Tcl_DStringAppendElement(dsPtr, (connPtr->request.url    != NULL) ? connPtr->request.url : "?");
         } else {
-            /* Ns_Log(Notice, "AppendConn: no request in state %s; ignore conn in output", state);*/
-            Tcl_DStringAppendElement(dsPtr, "unknown");
-            Tcl_DStringAppendElement(dsPtr, "unknown");
+            Tcl_DStringAppend(dsPtr, " ", 1);
+            Ns_DStringAppendAtom(dsPtr, NS_ATOM_unknown);
+            Tcl_DStringAppend(dsPtr, " ", 1);
+            Ns_DStringAppendAtom(dsPtr, NS_ATOM_unknown);
         }
         Ns_GetTime(&now);
         Ns_DiffTime(&now, &connPtr->requestQueueTime, &diff);
