@@ -41,7 +41,8 @@ typedef int NsAtomId;
 
 /*
  * Core atoms (core owned, stable ids).
- * Append-only to keep ids stable.
+ * Keep entries sorted within their section. The runtime registry appends
+ * module atoms so assigned ids stay stable for the lifetime of the process.
  */
 typedef enum {
     NS_ATOM_EMPTY = 0,
@@ -69,6 +70,7 @@ typedef enum {
     NS_ATOM_alpn,
     NS_ATOM_argon2,
     NS_ATOM_assertions,
+    NS_ATOM_at,
     NS_ATOM_authority,
     NS_ATOM_bits,
     NS_ATOM_body,
@@ -112,8 +114,10 @@ typedef enum {
     NS_ATOM_extraheaders,
     NS_ATOM_file,
     NS_ATOM_filename,
+    NS_ATOM_filter,
     NS_ATOM_fin,
     NS_ATOM_fingerprint,
+    NS_ATOM_finishing,
     NS_ATOM_firstline,
     NS_ATOM_flags,
     NS_ATOM_formfallback,
@@ -142,6 +146,7 @@ typedef enum {
     NS_ATOM_libraryversion,
     NS_ATOM_location,
     NS_ATOM_major,
+    NS_ATOM_maxConnections,
     NS_ATOM_maxentry,
     NS_ATOM_maxsize,
     NS_ATOM_minor,
@@ -164,10 +169,12 @@ typedef enum {
     NS_ATOM_payload,
     NS_ATOM_peer,
     NS_ATOM_pem,
+    NS_ATOM_phase,
     NS_ATOM_phrase,
     NS_ATOM_pool,
     NS_ATOM_port,
     NS_ATOM_preload,
+    NS_ATOM_preparing,
     NS_ATOM_present,
     NS_ATOM_proc,
     NS_ATOM_proto,
@@ -176,6 +183,7 @@ typedef enum {
     NS_ATOM_proxied,
     NS_ATOM_public,
     NS_ATOM_query,
+    NS_ATOM_queue,
     NS_ATOM_queued,
     NS_ATOM_quic,
     NS_ATOM_raw,
@@ -184,6 +192,7 @@ typedef enum {
     NS_ATOM_recvbufsize,
     NS_ATOM_recverror,
     NS_ATOM_recvwait,
+    NS_ATOM_rejectOverrun,
     NS_ATOM_remaining_days,
     NS_ATOM_replybodysize,
     NS_ATOM_replylength,
@@ -193,6 +202,7 @@ typedef enum {
     NS_ATOM_requests,
     NS_ATOM_requiresdigest,
     NS_ATOM_rsa,
+    NS_ATOM_run,
     NS_ATOM_running,
     NS_ATOM_runtimeVersion,
     NS_ATOM_runtimeVersionNumber,
@@ -213,6 +223,7 @@ typedef enum {
     NS_ATOM_signature,
     NS_ATOM_size_dynamic,
     NS_ATOM_size_static,
+    NS_ATOM_skipped,
     NS_ATOM_slot,
     NS_ATOM_sm2,
     NS_ATOM_sock,
@@ -224,6 +235,7 @@ typedef enum {
     NS_ATOM_status,
     NS_ATOM_subject,
     NS_ATOM_suffix,
+    NS_ATOM_suppressed,
     NS_ATOM_system_malloc,
     NS_ATOM_tag,
     NS_ATOM_tail,
@@ -347,13 +359,6 @@ typedef enum {
     NS_ATOM_unix_seconds_decimal,
     NS_ATOM_userAgent,
     NS_ATOM_views,
-
-    NS_ATOM_filter,
-    NS_ATOM_finishing,
-    NS_ATOM_phase,
-    NS_ATOM_preparing,
-    NS_ATOM_queue,
-    NS_ATOM_run,
 
     /* end marker */
     NS_ATOM__CORE_MAX

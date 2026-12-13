@@ -2256,12 +2256,12 @@ NsTclServerObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tc
             result = TCL_OK;
             if (at.sec != 0) {
                 Tcl_Obj *items[] = {
-                    Tcl_NewStringObj("at", -1), Ns_TclNewTimeObj(&at),
-                    Tcl_NewStringObj("waiting", -1), Tcl_NewIntObj(waiting),
-                    Tcl_NewStringObj("maxConnections", -1), Tcl_NewIntObj(maxconns),
-                    Tcl_NewStringObj("rejectOverrun", -1), Tcl_NewBooleanObj(rejectoverrun),
-                    Tcl_NewStringObj("suppressed", -1), Tcl_NewWideIntObj((Tcl_WideInt)suppressed),
-                    Tcl_NewStringObj("skipped", -1), Tcl_NewWideIntObj((Tcl_WideInt)skipped)
+                    NsAtomObj(NS_ATOM_at), Ns_TclNewTimeObj(&at),
+                    NsAtomObj(NS_ATOM_waiting), Tcl_NewIntObj(waiting),
+                    NsAtomObj(NS_ATOM_maxConnections), Tcl_NewIntObj(maxconns),
+                    NsAtomObj(NS_ATOM_rejectOverrun), Tcl_NewBooleanObj(rejectoverrun),
+                    NsAtomObj(NS_ATOM_suppressed), Tcl_NewWideIntObj((Tcl_WideInt)suppressed),
+                    NsAtomObj(NS_ATOM_skipped), Tcl_NewWideIntObj((Tcl_WideInt)skipped)
                 };
                 Tcl_SetObjResult(interp, Tcl_NewListObj((TCL_SIZE_T)(sizeof(items) / sizeof(items[0])), items));
             }
