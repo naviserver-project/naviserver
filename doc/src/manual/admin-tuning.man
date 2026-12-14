@@ -146,7 +146,7 @@ Key parameters include:
 [term maxconnections],
 [term maxthreads],
 [term minthreads],
-[term rejectoverrun],
+[term rejectoverrun], [term poolfulldiagnostics],
 [term retryafter],
 [term poolratelimit],
 [term connectionratelimit] and
@@ -233,6 +233,17 @@ Key parameters include:
 [subsection {Tune Queueing}]
 
  [para]
+Set [term poolfulldiagnostics] to true in a pool section, or in the server
+section for the default pool, to diagnose slow request completions during
+overload. Each rate-limited pool-full notice allows up to 16 diagnostic log
+entries for requests whose trace/cleanup work overlaps the following five
+seconds and takes at least 100 milliseconds. The setting defaults to false.
+The log includes the connection log identifier and durations in microseconds.
+The [term post_work_us] field includes traces, active-list removal, and cleanup.
+The slowest trace filter index is one-based in [cmd {ns_server filters}], or
+zero when no filter callback was measured.
+
+[para]
  When tuning overload behavior, distinguish between driver-level queueing and
  pool-level overrun handling.  A connection pool is limited by its
  [term maxconnections] setting, which controls how many [type Conn] structures

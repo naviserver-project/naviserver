@@ -669,6 +669,7 @@ CreatePool(NsServer *servPtr, const char *pool)
                            &poolPtr->threads.timeout);
 
     poolPtr->wqueue.rejectoverrun = Ns_ConfigBool(section, "rejectoverrun", NS_FALSE);
+    poolPtr->wqueue.fullTimingEnabled = Ns_ConfigBool(section, "poolfulldiagnostics", NS_FALSE);
     Ns_ConfigTimeUnitRange(section, "retryafter", "5s", 0, 0, INT_MAX, 0,
                            &poolPtr->wqueue.retryafter);
     if (poolPtr->wqueue.retryafter.sec < 1 && poolPtr->wqueue.retryafter.usec > 0) {

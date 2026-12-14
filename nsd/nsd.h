@@ -860,6 +860,9 @@ typedef struct ConnPool {
         uint64_t fullCaptureSkipped;
         int      fullCaptureWaiting;
         bool     fullCaptureEnabled;
+        bool     fullTimingEnabled;
+        int64_t  fullTimingStartUs;
+        unsigned int fullTimingCount;
         int      lowwatermark;
         int      highwatermark;
         bool     rejectoverrun;
@@ -2081,7 +2084,14 @@ NS_EXTERN Ns_ReturnCode NsGetFallbackEncoding(Tcl_Interp *interp, NsServer *serv
 NS_EXTERN void NsGetTraces(Tcl_DString *dsPtr, const NsServer *servPtr) NS_GNUC_NONNULL(1,2);
 NS_EXTERN void NsGetFilters(Tcl_DString *dsPtr, const NsServer *servPtr) NS_GNUC_NONNULL(1,2);
 
-NS_EXTERN Ns_ReturnCode NsRunFilters(Ns_Conn *conn, Ns_FilterType why) NS_GNUC_NONNULL(1);
+typedef struct NsFilterTiming {
+    size_t index;
+    int64_t durationUs;
+} NsFilterTiming;
+
+NS_EXTERN bool NsGetMonotonicTime(Ns_Time *timePtr) NS_GNUC_NONNULL(1);
+NS_EXTERN Ns_ReturnCode NsRunFilters(Ns_Conn *conn, Ns_FilterType why,
+                                    NsFilterTiming *timingPtr) NS_GNUC_NONNULL(1);
 NS_EXTERN void NsRunCleanups(Ns_Conn *conn) NS_GNUC_NONNULL(1);
 NS_EXTERN void NsRunTraces(Ns_Conn *conn) NS_GNUC_NONNULL(1);
 NS_EXTERN void NsRunSelectedTraces(Ns_Conn *conn, const char *traceProcDescription)

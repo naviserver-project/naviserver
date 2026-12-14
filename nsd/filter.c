@@ -236,7 +236,9 @@ FilterContextInit(NsUrlSpaceContext *ctxPtr, const Conn *connPtr, struct sockadd
  *----------------------------------------------------------------------
  * NsRunFilters --
  *
- *      Execute each registered filter function in the Filter list.
+ *      Execute each registered filter function in the Filter list. When
+ *      requested, record the slowest callback and its one-based registration
+ *      index in the list reported by ns_server filters.
  *
  * Results:
  *      Returns the status returned from the registered filter function.
@@ -248,7 +250,7 @@ FilterContextInit(NsUrlSpaceContext *ctxPtr, const Conn *connPtr, struct sockadd
  */
 
 Ns_ReturnCode
-NsRunFilters(Ns_Conn *conn, Ns_FilterType why)
+NsRunFilters(Ns_Conn *conn, Ns_FilterType why, NsFilterTiming *timingPtr)
 {
     NsServer      *servPtr;
     const Filter  *fPtr;
@@ -266,6 +268,7 @@ NsRunFilters(Ns_Conn *conn, Ns_FilterType why)
 
     if ((conn->request.method != NULL) && (conn->request.url != NULL)) {
         Ns_ReturnCode filter_status = NS_OK;
+        size_t index = 0u;
 
         FilterLock(servPtr, NS_READ);
         fPtr = servPtr->filter.firstFilterPtr;
@@ -277,8 +280,20 @@ NsRunFilters(Ns_Conn *conn, Ns_FilterType why)
                     || NsUrlSpaceContextFilterEval(fPtr->ctxFilterSpec, &ctx)
                     )
                 ) {
+                Ns_Time start, end;
+                bool timed = timingPtr != NULL && NsGetMonotonicTime(&start);
+
                 filter_status = (*fPtr->proc)(fPtr->arg, conn, why);
+                if (timed && NsGetMonotonicTime(&end)) {
+                    int64_t durationUs = Ns_TimeToMicroseconds(&end) - Ns_TimeToMicroseconds(&start);
+
+                    if (durationUs > timingPtr->durationUs) {
+                        timingPtr->durationUs = durationUs;
+                        timingPtr->index = index + 1u;
+                    }
+                }
             }
+            ++index;
             fPtr = fPtr->nextPtr;
         }
         FilterUnlock(servPtr);

@@ -59,7 +59,6 @@ static NS_SOCKET SockConnect(const char *host, unsigned short port,
                              Ns_ReturnCode *resultPtr)
     NS_GNUC_NONNULL(1);
 
-static bool SockConnectTime(Ns_Time *timePtr) NS_GNUC_NONNULL(1);
 static void SockConnectIncrTime(Ns_Time *timePtr, time_t sec, long usec)
     NS_GNUC_NONNULL(1);
 
@@ -1306,9 +1305,9 @@ Ns_SockAsyncConnect2(const char *host, unsigned short port, const char *lhost, u
 /*
  *----------------------------------------------------------------------
  *
- * SockConnectTime --
+ * NsGetMonotonicTime --
  *
- *      Read a monotonic clock for elapsed connect budgets, independent of
+ *      Read a monotonic clock for elapsed durations, independent of
  *      adjustments to the wall clock.
  *
  * Results:
@@ -1321,8 +1320,8 @@ Ns_SockAsyncConnect2(const char *host, unsigned short port, const char *lhost, u
  *----------------------------------------------------------------------
  */
 
-static bool
-SockConnectTime(Ns_Time *timePtr)
+bool
+NsGetMonotonicTime(Ns_Time *timePtr)
 {
 #ifdef _WIN32
     ULONGLONG ticks = GetTickCount64();
@@ -1468,7 +1467,7 @@ Ns_SockTimedConnect2(const char *host, unsigned short port, const char *lhost,
     if (timeoutPtr->sec < 0 || timeoutPtr->usec < 0) {
         goto done;
     }
-    if (!SockConnectTime(&now)) {
+    if (!NsGetMonotonicTime(&now)) {
         goto clockError;
     }
     dnsDeadline = now;
@@ -1486,7 +1485,7 @@ Ns_SockTimedConnect2(const char *host, unsigned short port, const char *lhost,
         NS_SOCKET dnsSock = NS_INVALID_SOCKET;
         int ready;
 
-        if (!SockConnectTime(&now)) {
+        if (!NsGetMonotonicTime(&now)) {
             goto clockError;
         }
         if (requestPtr != NULL) {
@@ -1495,7 +1494,7 @@ Ns_SockTimedConnect2(const char *host, unsigned short port, const char *lhost,
             dnsExpired = Ns_DiffTime(&dnsDeadline, &now, &diff) <= 0;
             if (!dnsExpired) {
                 dnsSock = NsDnsResults(requestPtr, &v6, &v4, &done6, &done4);
-                if (!SockConnectTime(&now)) {
+                if (!NsGetMonotonicTime(&now)) {
                     goto clockError;
                 }
                 dnsExpired = Ns_DiffTime(&dnsDeadline, &now, &diff) <= 0;
@@ -1532,7 +1531,7 @@ Ns_SockTimedConnect2(const char *host, unsigned short port, const char *lhost,
                 goto timedOut;
             }
             SockConnectOrder(candidates, n, lhost != NULL);
-            if (!SockConnectTime(&now)) {
+            if (!NsGetMonotonicTime(&now)) {
                 goto clockError;
             }
             sortDirty = NS_FALSE;
@@ -1561,7 +1560,7 @@ Ns_SockTimedConnect2(const char *host, unsigned short port, const char *lhost,
             /* Incorporate newly arrived destinations without moving active attempts. */
             if (sortDirty) {
                 SockConnectOrder(candidates, n, lhost != NULL);
-                if (!SockConnectTime(&now)) {
+                if (!NsGetMonotonicTime(&now)) {
                     goto clockError;
                 }
                 if (Ns_DiffTime(&deadline, &now, &diff) <= 0) {
@@ -1605,7 +1604,7 @@ Ns_SockTimedConnect2(const char *host, unsigned short port, const char *lhost,
                 ns_sockclose(attempt);
                 continue;
             }
-            if (!SockConnectTime(&now)) {
+            if (!NsGetMonotonicTime(&now)) {
                 error = ns_sockerrno;
                 ns_sockclose(attempt);
                 goto done;
@@ -1622,7 +1621,7 @@ Ns_SockTimedConnect2(const char *host, unsigned short port, const char *lhost,
                  * Register ownership before checking the deadline or clock again.
                  */
                 pfds[selected].fd = attempt;
-                if (!SockConnectTime(&now)) {
+                if (!NsGetMonotonicTime(&now)) {
                     goto clockError;
                 }
                 if (Ns_DiffTime(&deadline, &now, &diff) <= 0) {
@@ -1657,7 +1656,7 @@ Ns_SockTimedConnect2(const char *host, unsigned short port, const char *lhost,
         /*
          * Recompute the remaining budget on every iteration, including EINTR.
          */
-        if (!SockConnectTime(&now)) {
+        if (!NsGetMonotonicTime(&now)) {
             goto clockError;
         }
         {
@@ -1699,7 +1698,7 @@ Ns_SockTimedConnect2(const char *host, unsigned short port, const char *lhost,
         if (ready < 0) {
             error = ns_sockerrno;
         }
-        if (!SockConnectTime(&now)) {
+        if (!NsGetMonotonicTime(&now)) {
             goto clockError;
         }
         if (tcpStarted && Ns_DiffTime(&deadline, &now, &diff) <= 0) {
@@ -1726,7 +1725,7 @@ Ns_SockTimedConnect2(const char *host, unsigned short port, const char *lhost,
                 } else if ((pfds[i].revents & POLLNVAL) != 0) {
                     connectError = NS_ECONNABORTED;
                 }
-                if (!SockConnectTime(&now)) {
+                if (!NsGetMonotonicTime(&now)) {
                     goto clockError;
                 }
                 if (Ns_DiffTime(&deadline, &now, &diff) <= 0) {

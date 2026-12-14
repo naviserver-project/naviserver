@@ -19,6 +19,9 @@
 #include "nsd.h"
 
 #define NS_POOL_FULL_NOTICE_INTERVAL_SEC 60
+#define NS_POOL_FULL_TIMING_WINDOW_US     INT64_C(5000000)
+#define NS_POOL_FULL_TIMING_MIN_US        INT64_C(100000)
+#define NS_POOL_FULL_TIMING_MAX           16u
 
 #define CONN_CREATE_BELOW_MINIMUM           0x01u
 #define CONN_CREATE_ABOVE_LOW_WATERMARK     0x02u
@@ -36,9 +39,25 @@ typedef struct ConnThreadCreateLog {
     int          waiting;
 } ConnThreadCreateLog;
 
+typedef struct PoolFullTiming {
+    int64_t startedUs;
+    int64_t traceFilterEndUs;
+    int64_t voidTraceEndUs;
+    int64_t traceEndUs;
+    int64_t cleanupStartUs;
+    int64_t cleanupEndUs;
+    NsFilterTiming slowestTraceFilter;
+    int responseStatus;
+    bool viaWriter;
+} PoolFullTiming;
+
 /*
  * Local functions defined in this file
  */
+
+static int64_t PoolFullTimingNow(void);
+static void LogPoolFullTiming(const Conn *connPtr, const PoolFullTiming *timingPtr)
+    NS_GNUC_NONNULL(1,2);
 
 static void ConnRun(Conn *connPtr)
     NS_GNUC_NONNULL(1);
@@ -871,6 +890,10 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
                 suppressed = poolPtr->wqueue.fullNoticeSuppressed;
                 poolPtr->wqueue.fullNoticeSuppressed = 0u;
                 poolPtr->wqueue.fullNoticeTime = *nowPtr;
+                if (poolPtr->wqueue.fullTimingEnabled) {
+                    poolPtr->wqueue.fullTimingStartUs = PoolFullTimingNow();
+                    poolPtr->wqueue.fullTimingCount = 0u;
+                }
                 if (poolPtr->wqueue.fullCaptureEnabled) {
                     if (poolPtr->wqueue.fullCaptureTime.sec == 0) {
                         poolPtr->wqueue.fullCaptureTime = *nowPtr;
@@ -3114,9 +3137,12 @@ ConnRun(Conn *connPtr)
     NsServer       *servPtr;
     Ns_ReturnCode   status;
     const char     *auth, *processingStage;
+    PoolFullTiming  timing = {0};
+    bool            measureOverload;
 
     NS_NONNULL_ASSERT(connPtr != NULL);
 
+    measureOverload = connPtr->poolPtr->wqueue.fullTimingEnabled;
     conn = (Ns_Conn *)connPtr;
     sockPtr = connPtr->sockPtr;
 
@@ -3247,7 +3273,7 @@ ConnRun(Conn *connPtr)
          * Run classical HTTP requests
          */
         processingStage = "pre-auth filters";
-        status = NsRunFilters(conn, NS_FILTER_PRE_AUTH);
+        status = NsRunFilters(conn, NS_FILTER_PRE_AUTH, NULL);
 
         Ns_GetTime(&connPtr->filterDoneTime);
 
@@ -3272,7 +3298,7 @@ ConnRun(Conn *connPtr)
             case NS_FILTER_BREAK:
 
                 processingStage = "post-auth filters";
-                status = NsRunFilters(conn, NS_FILTER_POST_AUTH);
+                status = NsRunFilters(conn, NS_FILTER_POST_AUTH, NULL);
 
                 Ns_GetTime(&connPtr->filterDoneTime);
                 if (status == NS_OK && (connPtr->sockPtr != NULL)) {
@@ -3326,10 +3352,20 @@ ConnRun(Conn *connPtr)
     NsConnTimeStatsUpdate(conn);
     Ns_AtomicUint64StoreRelease(&connPtr->activeWorkEnd, (uint64_t)Ns_TimeToMicroseconds(&connPtr->runDoneTime));
 
+    if (measureOverload) {
+        timing.startedUs = PoolFullTimingNow();
+    }
     if ((status == NS_OK) || (status == NS_FILTER_RETURN)) {
-        status = NsRunFilters(conn, NS_FILTER_TRACE);
+        status = NsRunFilters(conn, NS_FILTER_TRACE,
+                              measureOverload ? &timing.slowestTraceFilter : NULL);
+        if (measureOverload) {
+            timing.traceFilterEndUs = PoolFullTimingNow();
+        }
         if (status == NS_OK) {
-            (void) NsRunFilters(conn, NS_FILTER_VOID_TRACE);
+            (void) NsRunFilters(conn, NS_FILTER_VOID_TRACE, NULL);
+            if (measureOverload) {
+                timing.voidTraceEndUs = PoolFullTimingNow();
+            }
             /*
              * Run Server traces (e.g. writing access log entries)
              */
@@ -3348,10 +3384,18 @@ ConnRun(Conn *connPtr)
                connPtr->request.url);
     }
 
+    if (measureOverload) {
+        timing.traceEndUs = PoolFullTimingNow();
+        timing.responseStatus = connPtr->responseStatus;
+        timing.viaWriter = (connPtr->flags & NS_CONN_SENT_VIA_WRITER) != 0u;
+    }
     Ns_MutexLock(&connPtr->poolPtr->tqueue.lock);
     (void) Ns_DListDelete(&connPtr->poolPtr->inuse, connPtr);
     Ns_AtomicUint32StoreRelease(&connPtr->state, (uint32_t)NS_CONN_STATE_FINISHING);
     Ns_MutexUnlock(&connPtr->poolPtr->tqueue.lock);
+    if (measureOverload) {
+        timing.cleanupStartUs = PoolFullTimingNow();
+    }
 
     /*
      * Perform various garbage collection tasks.  Note
@@ -3448,11 +3492,113 @@ ConnRun(Conn *connPtr)
         connPtr->clientData = NULL;
     }
 
+    if (measureOverload) {
+        timing.cleanupEndUs = PoolFullTimingNow();
+    }
     NsConnTimeStatsFinalize(conn);
-
+    if (measureOverload) {
+        LogPoolFullTiming(connPtr, &timing);
+    }
 }
 
 
+/*
+ *----------------------------------------------------------------------
+ *
+ * PoolFullTimingNow --
+ *
+ *      Read the monotonic clock for measuring elapsed overload timings.
+ *
+ * Results:
+ *      The current monotonic time in microseconds, or zero on failure.
+ *
+ * Side effects:
+ *      May set the socket error on clock failure.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int64_t
+PoolFullTimingNow(void)
+{
+    Ns_Time now;
+
+    return NsGetMonotonicTime(&now) ? Ns_TimeToMicroseconds(&now) : 0;
+}
+
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * LogPoolFullTiming --
+ *
+ *      Report a slow completion whose trace and cleanup work overlaps a
+ *      rate-limited pool-full event. The caller still owns the connection
+ *      slot. The diagnostic write occurs after the measured interval and
+ *      outside the pool locks.
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      May consume one entry from the event's diagnostic budget and write
+ *      a system log record.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+LogPoolFullTiming(const Conn *connPtr, const PoolFullTiming *timingPtr)
+{
+    ConnPool *poolPtr = connPtr->poolPtr;
+    int64_t   postWorkUs = timingPtr->cleanupEndUs - timingPtr->startedUs;
+    Ns_Time   eventAt = {0, 0};
+
+    if (timingPtr->startedUs == 0 || timingPtr->traceEndUs < timingPtr->startedUs
+        || timingPtr->cleanupStartUs < timingPtr->traceEndUs
+        || timingPtr->cleanupEndUs < timingPtr->cleanupStartUs
+        || postWorkUs < NS_POOL_FULL_TIMING_MIN_US) {
+        return;
+    }
+
+    Ns_MutexLock(&poolPtr->wqueue.lock);
+    if (poolPtr->wqueue.fullTimingStartUs > 0
+        && timingPtr->cleanupEndUs >= poolPtr->wqueue.fullTimingStartUs
+        && timingPtr->startedUs - poolPtr->wqueue.fullTimingStartUs <= NS_POOL_FULL_TIMING_WINDOW_US
+        && poolPtr->wqueue.fullTimingCount < NS_POOL_FULL_TIMING_MAX) {
+        ++poolPtr->wqueue.fullTimingCount;
+        eventAt = poolPtr->wqueue.fullNoticeTime;
+    }
+    Ns_MutexUnlock(&poolPtr->wqueue.lock);
+
+    if (eventAt.sec != 0) {
+        int64_t traceUs = timingPtr->traceEndUs - timingPtr->startedUs;
+        int64_t traceFilterUs = timingPtr->traceFilterEndUs > 0
+            ? timingPtr->traceFilterEndUs - timingPtr->startedUs : 0;
+        int64_t voidTraceUs = timingPtr->voidTraceEndUs > 0 && timingPtr->traceFilterEndUs > 0
+            ? timingPtr->voidTraceEndUs - timingPtr->traceFilterEndUs : 0;
+        int64_t serverTraceUs = timingPtr->voidTraceEndUs > 0
+            ? timingPtr->traceEndUs - timingPtr->voidTraceEndUs : 0;
+
+        Ns_Log(Notice, "pool-full timing: " CONN_LOG_IDENTIFIER_FORMAT
+               " event=" NS_TIME_FMT " driver=%s status=%d writer=%d"
+               " queue_us=%" PRId64 " filter_us=%" PRId64 " run_us=%" PRId64
+               " post_work_us=%" PRId64 " trace_us=%" PRId64 " trace_filter_us=%" PRId64
+               " void_trace_us=%" PRId64 " server_trace_us=%" PRId64
+               " slowest_trace_filter_index=%" PRIuz " slowest_trace_filter_us=%" PRId64
+               " cleanup_us=%" PRId64,
+               poolPtr->servPtr->server, NsPoolName(poolPtr->pool),
+               connPtr->logThreadId, connPtr->id, (int64_t)eventAt.sec, eventAt.usec,
+               connPtr->drvPtr->threadName, timingPtr->responseStatus, timingPtr->viaWriter ? 1 : 0,
+               Ns_TimeToMicroseconds(&connPtr->queueTimeSpan),
+               Ns_TimeToMicroseconds(&connPtr->filterTimeSpan),
+               Ns_TimeToMicroseconds(&connPtr->runTimeSpan),
+               postWorkUs, traceUs, traceFilterUs, voidTraceUs, serverTraceUs,
+               timingPtr->slowestTraceFilter.index, timingPtr->slowestTraceFilter.durationUs,
+               timingPtr->cleanupEndUs - timingPtr->cleanupStartUs);
+    }
+}
+
 /*
  *----------------------------------------------------------------------
  *
