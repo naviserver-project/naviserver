@@ -4067,10 +4067,11 @@ Ns_TLS_CtxServerCreate(Tcl_Interp *interp,
  *
  *      Accept a new SSL/TLS connection by performing the TLS
  *      handshake on an incoming connection. This function wraps the
- *      OpenSSL SSL_accept() call, establishing a secure channel on
+ *      OpenSSL SSL_do_handshake() call, establishing a secure channel on
  *      the provided socket. If the handshake is successful, the SSL
  *      structure is fully initialized and the connection can be used
- *      for secure communication.
+ *      for secure communication. The socket must be nonblocking.
+ *      Allow up to 60 seconds for the entire handshake.
  *
  * Results:
  *      A standard Tcl result.
@@ -4109,12 +4110,19 @@ Ns_TLS_SSLAccept(Tcl_Interp *interp, NS_SOCKET sock, NS_TLS_SSL_CTX *ctx,
         result = TCL_ERROR;
 
     } else {
-        int rc, err, socketError;
+        Ns_Time       deadline;
+        Ns_ReturnCode waitStatus = NS_OK;
+        int           rc, err, socketError;
+
+        Ns_GetTime(&deadline);
+        Ns_IncrTime(&deadline, 60, 0);
 
         SSL_set_fd(ssl, sock);
         SSL_set_accept_state(ssl);
 
         for (;;) {
+            Ns_Time now, remaining;
+
             ERR_clear_error();
 #ifdef _WIN32
             SetLastError(0);
@@ -4125,15 +4133,21 @@ Ns_TLS_SSLAccept(Tcl_Interp *interp, NS_SOCKET sock, NS_TLS_SSL_CTX *ctx,
             socketError = ns_sockerrno;
             err = SSL_get_error(ssl, rc);
 
-            if (err == SSL_ERROR_WANT_READ) {
-                (void)WaitFor(sock, (unsigned int)NS_SOCK_READ, NULL);
-                continue;
-
-            } else if (err == SSL_ERROR_WANT_WRITE) {
-                (void)WaitFor(sock, (unsigned int)NS_SOCK_WRITE, NULL);
-                continue;
+            if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) {
+                break;
             }
-            break;
+
+            Ns_GetTime(&now);
+            if (Ns_DiffTime(&deadline, &now, &remaining) <= 0) {
+                waitStatus = NS_TIMEOUT;
+                break;
+            }
+            waitStatus = Ns_SockTimedWait(sock,
+                                         err == SSL_ERROR_WANT_READ ? NS_SOCK_READ : NS_SOCK_WRITE,
+                                         &remaining);
+            if (waitStatus != NS_OK) {
+                break;
+            }
         }
 
         if (!SSL_is_init_finished(ssl)) {
@@ -4141,7 +4155,11 @@ Ns_TLS_SSLAccept(Tcl_Interp *interp, NS_SOCKET sock, NS_TLS_SSL_CTX *ctx,
             char          errorBuffer[256];
             const char   *errMsg = errorBuffer;
 
-            if (errorCode != 0u) {
+            if (waitStatus == NS_TIMEOUT) {
+                errMsg = "TLS handshake timed out";
+            } else if (waitStatus != NS_OK) {
+                errMsg = "socket wait failed during TLS handshake";
+            } else if (errorCode != 0u) {
                 ERR_error_string_n(errorCode, errorBuffer, sizeof(errorBuffer));
             } else if (err == SSL_ERROR_ZERO_RETURN) {
                 snprintf(errorBuffer, sizeof(errorBuffer),
