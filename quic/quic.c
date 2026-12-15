@@ -3981,18 +3981,20 @@ h3_conn_write_step(ConnCtx *cc)
          * UDP socket probes.
          */
         {
-            const size_t pending =
-                SharedPendingUnreadBytes(&sc->sh);
+            const SharedTxStatus status = SharedTxStatusRead(&sc->sh);
 
             /*
              * The data-reader callback serves a stream at most once in one
-             * h3_conn_write_step() call. If body data remains in tx_pending,
-             * schedule another local nghttp3 pass. This is not an OpenSSL
-             * write-readiness condition, so do not keep W armed for it.
+             * h3_conn_write_step() call. The producer may have filled
+             * tx_queued while this pass drained tx_pending. Schedule
+             * another local pass for either queue; this does not depend
+             * on OpenSSL write readiness.
              */
             if (!hit_want
+                && !sc->transport_blocked
                 && StreamCtxIsBidi(sc)
-                && pending > 0u) {
+                && !H3_IO_HAS(sc, H3_IO_TX_FIN | H3_IO_RESET)
+                && SharedTxStatusHasData(&status)) {
 
                 SharedRequestResume(&cc->shared, &sc->sh,
                                     h3_stream_id(sc));
@@ -4000,10 +4002,11 @@ h3_conn_write_step(ConnCtx *cc)
 
                 Ns_Log(Ns_LogQuicDebug,
                        "[%lld] H3[%lld] scheduling local retry, "
-                       "pending %zu",
+                       "queued %d pending %zu",
                        (long long)dc->iter,
                        (long long)sc->quic_sid,
-                       pending);
+                       status.queued,
+                       status.pending_bytes);
             }
         }
 
