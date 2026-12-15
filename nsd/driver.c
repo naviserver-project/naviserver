@@ -1911,19 +1911,21 @@ NsStopDrivers(const Ns_Time *deadlinePtr)
 {
     Driver *drvPtr;
 
-    NsAsyncWriterQueueDisable(NS_TRUE);
-
     for (drvPtr = firstDrvPtr; drvPtr != NULL;  drvPtr = drvPtr->nextPtr) {
         if ((drvPtr->flags & NS_DRIVER_THREAD_STARTED)) {
             Ns_MutexLock(&drvPtr->lock);
-            Ns_Log(Notice, "[driver:%s]: stopping", drvPtr->threadName);
+            Ns_GetTime(&drvPtr->shutdownStarted);
             drvPtr->shutdownDeadline = *deadlinePtr;
             drvPtr->flags |= NS_DRIVER_THREAD_SHUTDOWN;
             Ns_CondBroadcast(&drvPtr->cond);
             Ns_MutexUnlock(&drvPtr->lock);
             SockTrigger(drvPtr->trigger[1]);
+            Ns_Log(Notice, "[driver:%s]: stopping", drvPtr->threadName);
         }
     }
+
+    /* Publish the driver stop before waiting for the async log writer. */
+    NsAsyncWriterQueueDisable(NS_TRUE);
 }
 
 
@@ -2587,6 +2589,10 @@ NsWaitDriversShutdown(const Ns_Time *toPtr)
         while ((drvPtr->flags & NS_DRIVER_THREAD_STOPPED) == 0u
                && driverStatus == NS_OK) {
             driverStatus = Ns_CondTimedWait(&drvPtr->cond, &drvPtr->lock, toPtr);
+        }
+        /* A stop notification can coincide with the timed wait expiring. */
+        if ((drvPtr->flags & NS_DRIVER_THREAD_STOPPED) != 0u) {
+            driverStatus = NS_OK;
         }
         if ((drvPtr->flags & NS_DRIVER_THREAD_DEFERRED_CLEANUP) != 0u) {
             status = NS_ERROR;

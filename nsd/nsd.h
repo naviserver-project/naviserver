@@ -565,6 +565,7 @@ typedef struct Driver {
     unsigned int loggingFlags;          /* Logging control flags */
 
     unsigned int flags;                 /* Driver state flags. */
+    Ns_Time shutdownStarted;            /* Stop signal publication time, protected by lock. */
     Ns_Time shutdownDeadline;           /* Absolute deadline, protected by lock. */
     Ns_Thread thread;                   /* Thread id to join on shutdown. */
     Ns_Cond cond;                       /* Cond to signal reader threads,
