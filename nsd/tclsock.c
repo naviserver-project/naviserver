@@ -64,6 +64,8 @@ static Ns_ReturnCode GetSocketFromChannel(Tcl_Interp *interp, const char *chanId
     NS_GNUC_NONNULL(1,2,4);
 
 static Ns_SockProc SockListenCallback;
+static int LookupDns(Tcl_Interp *interp, const char *key, bool reverse, bool all,
+                     Ns_Time *timeoutPtr) NS_GNUC_NONNULL(1,2);
 
 
 /*
@@ -110,31 +112,20 @@ int
 NsTclGetHostObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *const* objv)
 {
     char       *addr;
-    int         result = TCL_OK;
+    Ns_Time    *timeoutPtr = NULL;
+    Ns_ObjvSpec opts[] = {
+        {"-timeout", Ns_ObjvTime,   &timeoutPtr, NULL},
+        {"--",       Ns_ObjvBreak,  NULL,        NULL},
+        {NULL, NULL, NULL, NULL}
+    };
     Ns_ObjvSpec args[] = {
         {"address",  Ns_ObjvString, &addr,    NULL},
         {NULL, NULL, NULL, NULL}
     };
-    if (Ns_ParseObjv(NULL, args, interp, 1, objc, objv) != NS_OK) {
-        result = TCL_ERROR;
-
-    } else {
-        Tcl_DString ds;
-        bool        success;
-
-        Tcl_DStringInit(&ds);
-        success = Ns_GetHostByAddr(&ds, addr);
-
-        if (success) {
-            Tcl_DStringResult(interp, &ds);
-        } else {
-            Ns_TclPrintfResult(interp, "could not lookup %s", addr);
-            result = TCL_ERROR;
-        }
-        Tcl_DStringFree(&ds);
+    if (Ns_ParseObjv(opts, args, interp, 1, objc, objv) != NS_OK) {
+        return TCL_ERROR;
     }
-
-    return result;
+    return LookupDns(interp, addr, NS_TRUE, NS_FALSE, timeoutPtr);
 }
 
 
@@ -158,9 +149,11 @@ int
 NsTclGetAddrObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SIZE_T objc, Tcl_Obj *const* objv)
 {
     char       *host;
-    int         all = 0, result = TCL_OK;
+    int         all = 0;
+    Ns_Time    *timeoutPtr = NULL;
     Ns_ObjvSpec opts[] = {
         {"-all",     Ns_ObjvBool,  &all, INT2PTR(NS_TRUE)},
+        {"-timeout", Ns_ObjvTime,  &timeoutPtr, NULL},
         {"--",       Ns_ObjvBreak, NULL, NULL},
         {NULL, NULL,  NULL, NULL}
     };
@@ -169,28 +162,69 @@ NsTclGetAddrObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SIZE_T
         {NULL, NULL, NULL, NULL}
     };
     if (Ns_ParseObjv(opts, args, interp, 1, objc, objv) != NS_OK) {
-        result = TCL_ERROR;
+        return TCL_ERROR;
+    }
+    return LookupDns(interp, host, NS_FALSE, all != 0, timeoutPtr);
+}
 
+/*
+ *----------------------------------------------------------------------
+ *
+ * LookupDns --
+ *
+ *      Resolve a name or address and format the Tcl result. An explicit
+ *      timeout bounds the caller's wait for the lookup.
+ *
+ * Results:
+ *      Tcl result code.
+ *
+ * Side effects:
+ *      Sets the interpreter result and, on failure, an error code.
+ *
+ *----------------------------------------------------------------------
+ */
+static int
+LookupDns(Tcl_Interp *interp, const char *key, bool reverse, bool all, Ns_Time *timeoutPtr)
+{
+    Ns_DnsStatus  status;
+    Ns_ReturnCode waitStatus = NS_OK;
+    Tcl_DString   ds;
+    int           result = TCL_OK;
+
+    if (timeoutPtr != NULL
+        && (timeoutPtr->sec < 0 || (timeoutPtr->sec == 0 && timeoutPtr->usec < 0))) {
+        Ns_TclPrintfResult(interp, "DNS lookup timeout must be nonnegative");
+        return TCL_ERROR;
+    }
+
+    Tcl_DStringInit(&ds);
+    if (timeoutPtr != NULL) {
+        Ns_Time deadline;
+
+        waitStatus = NsDnsLookupTimed(&ds, key, reverse, all,
+                                      Ns_AbsoluteTime(&deadline, timeoutPtr), &status);
     } else {
-        Ns_DnsStatus status;
-        Tcl_DString ds;
-
-        Tcl_DStringInit(&ds);
-        status = NsGetAddrByHostStatus(&ds, host, all != 0);
-        if (status == NS_DNS_FOUND) {
-            Tcl_DStringResult(interp, &ds);
-        } else {
+        status = reverse ? Ns_GetHostByAddrStatus(&ds, key)
+                         : NsGetAddrByHostStatus(&ds, key, all);
+    }
+    if (status == NS_DNS_FOUND) {
+        Tcl_DStringResult(interp, &ds);
+    } else if (waitStatus == NS_TIMEOUT) {
+        Ns_TclPrintfResult(interp, "DNS lookup timed out for %s", key);
+        Tcl_SetErrorCode(interp, "NS_DNS", "TIMEOUT", NS_SENTINEL);
+        result = TCL_ERROR;
+    } else {
+        Ns_TclPrintfResult(interp, "could not lookup %s", key);
+        if (!reverse || timeoutPtr != NULL) {
             const char *reason = status == NS_DNS_NOT_FOUND ? "NOT_FOUND"
                                : status == NS_DNS_TEMPFAIL  ? "TEMPFAIL"
                                : "ERROR";
 
-            Ns_TclPrintfResult(interp, "could not lookup %s", host);
             Tcl_SetErrorCode(interp, "NS_DNS", reason, NS_SENTINEL);
-            result = TCL_ERROR;
         }
-        Tcl_DStringFree(&ds);
+        result = TCL_ERROR;
     }
-
+    Tcl_DStringFree(&ds);
     return result;
 }
 

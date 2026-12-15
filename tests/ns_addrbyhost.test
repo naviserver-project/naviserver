@@ -16,7 +16,7 @@ namespace import -force ::tcltest::*
 
 test ns_addrbyhost-1.0 {syntax: ns_addrbyhost} -body {
     ns_addrbyhost
-} -returnCodes {error ok} -result {wrong # args: should be "ns_addrbyhost ?-all? ?--? /hostname/"}
+} -returnCodes {error ok} -result {wrong # args: should be "ns_addrbyhost ?-all? ?-timeout /time/? ?--? /hostname/"}
 
 test ns_addrbyhost-1.1 {good host} -body {
     set addr [ns_addrbyhost localhost]
@@ -37,6 +37,18 @@ test ns_addrbyhost-1.3 {negative lookup reports a structured error in both modes
     }
     set results
 } -result [lrepeat 2 {1 {could not lookup naviserver-test.invalid.} {NS_DNS NOT_FOUND}}]
+
+test ns_addrbyhost-1.4 {timeout option preserves first address and full address order} -body {
+    set expected [ns_addrbyhost -all localhost]
+    set addresses [ns_addrbyhost -all -timeout 2s -- localhost]
+    list [expr {$addresses eq $expected}] \
+        [expr {[ns_addrbyhost -timeout 2s localhost] eq [lindex $expected 0]}]
+} -result {1 1}
+
+test ns_addrbyhost-1.5 {zero timeout on an uncached hostname} -body {
+    catch {ns_addrbyhost -timeout 0 naviserver-uncached-test.invalid.} message options
+    dict get $options -errorcode
+} -result {NS_DNS TIMEOUT}
 
 cleanupTests
 

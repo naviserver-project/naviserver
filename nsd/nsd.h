@@ -1740,12 +1740,15 @@ NS_EXTERN void NsSockaddrSort(const struct sockaddr *const *addresses,
                               TCL_SIZE_T *orderPtr) NS_GNUC_NONNULL(1,4);
 
 /*
- * dns.c: Private incremental resolution for timed TCP connects.
+ * dns.c: Private timed and incremental DNS resolution.
  */
 
 typedef struct Ns_DnsRequest Ns_DnsRequest;
 NS_EXTERN Ns_DnsStatus NsGetAddrByHostStatus(Tcl_DString *dsPtr, const char *host, bool all)
     NS_GNUC_NONNULL(1,2);
+NS_EXTERN Ns_ReturnCode NsDnsLookupTimed(Tcl_DString *dsPtr, const char *key,
+                                        bool reverse, bool all, const Ns_Time *deadlinePtr,
+                                        Ns_DnsStatus *statusPtr) NS_GNUC_NONNULL(1,2,5,6);
 NS_EXTERN bool NsDnsGetCached(const char *host, Tcl_DString *dsPtr,
                               Ns_Time *waitPtr, bool *cacheEnabledPtr) NS_GNUC_NONNULL(1,2,3,4);
 NS_EXTERN bool NsDnsStart(const char *host, Tcl_DString *dsPtr,

@@ -11,11 +11,18 @@ This command resolves an IP address to its hostname.  If the IP address cannot b
 
 [list_begin definitions]
 
-[call [cmd ns_hostbyaddr] [arg address]]
+[call [cmd ns_hostbyaddr] [opt [option "-timeout time"]] [opt --] [arg address]]
 
 [para]
 [arg address]
-IP Address to be resolved into hostname
+IP address to be resolved into a hostname.
+
+[para]
+With [option -timeout], the command waits at most the specified time
+for an uncached lookup, including time queued for a resolver worker.
+A zero timeout only checks the DNS cache. On timeout, the command
+returns the Tcl error code [const {NS_DNS TIMEOUT}]. A system lookup
+already in progress can finish in the background and cache its result.
 
 [list_end]
 

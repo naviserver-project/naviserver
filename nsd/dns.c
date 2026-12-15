@@ -38,7 +38,40 @@ extern int h_errno;
 #endif
 
 
+#define DNS_LOOKUP_WORKERS_PER_QUEUE 2u
+
 typedef Ns_DnsStatus (GetProc)(Tcl_DString *dsPtr, const char *key);
+
+typedef struct DnsLookupJob {
+    struct DnsLookupJob *nextPtr;
+    char                *key;
+    Tcl_DString          answer;
+    Ns_DnsStatus         status;
+    size_t               waiters;
+    bool                 running;
+    bool                 done;
+} DnsLookupJob;
+
+typedef struct {
+    DnsLookupJob *firstJob;
+    unsigned int  jobCount;
+    bool          started;
+    bool          reverse;
+} DnsLookupQueue;
+
+static Ns_Mutex dnsLock;
+static Ns_Cond  dnsCond;
+static unsigned int workerCount;
+static bool dnsStopping;
+static DnsLookupQueue timedForward = {NULL, 0u, NS_FALSE, NS_FALSE};
+static DnsLookupQueue timedReverse = {NULL, 0u, NS_FALSE, NS_TRUE};
+
+static Ns_ShutdownProc DnsStop;
+static Ns_ThreadProc DnsLookupWorker;
+static void DnsStartThread(Ns_ThreadProc *proc, void *arg) NS_GNUC_NONNULL(1);
+static void DnsUnlinkLookupJob(DnsLookupQueue *queuePtr, const DnsLookupJob *jobPtr)
+    NS_GNUC_NONNULL(1,2);
+static void DnsFreeLookupJob(DnsLookupJob *jobPtr) NS_GNUC_NONNULL(1);
 
 #if defined(HAVE_IPV6) && defined(HAVE_GETADDRINFO)
 typedef struct DnsJob DnsJob;
@@ -59,15 +92,12 @@ struct DnsJob {
     Ns_DnsRequest *requests;
 };
 
-static Ns_Mutex dnsLock;
-static Ns_Cond  dnsCond;
 static DnsJob *firstJob;
-static unsigned int jobCount, workerCount;
-static bool dnsStarted, dnsStopping;
+static unsigned int jobCount;
+static bool dnsStarted;
 static int workerKinds[] = {0, 0, 1, 1, 2};
 
 static Ns_ThreadProc DnsWorker;
-static Ns_ShutdownProc DnsStop;
 static void DnsFreeJob(DnsJob *jobPtr) NS_GNUC_NONNULL(1);
 #endif /* HAVE_IPV6 && HAVE_GETADDRINFO */
 
@@ -89,6 +119,10 @@ static Ns_DnsStatus GetAddrFamily(Tcl_DString *dsPtr, const char *host, int fami
     NS_GNUC_NONNULL(1,2);
 #endif
 static void DnsInitAsync(void);
+static bool DnsReadCache(Ns_Cache *cache, const char *key, Tcl_DString *dsPtr, bool all)
+    NS_GNUC_NONNULL(2,3);
+static void DnsAppendResult(Tcl_DString *dsPtr, const char *value, TCL_SIZE_T length, bool all)
+    NS_GNUC_NONNULL(1,2);
 static Ns_DnsStatus DnsGet(GetProc *getProc, Tcl_DString *dsPtr,
                    Ns_Cache *cache, const char *key, bool all)
     NS_GNUC_NONNULL(1,2,4);
@@ -150,26 +184,6 @@ NsConfigDNS(void)
     }
 }
 
-
-/*
- *----------------------------------------------------------------------
- *
- * Ns_GetHostByAddr, Ns_GetAddrByHost --
- *
- *      Convert an IP address to a hostname or vice versa.
- *
- * Results:
- *      NS_TRUE and result is appended to dstring, NS_FALSE if name or
- *      address not found. An error message may be logged if not
- *      found.
- *
- * Side effects:
- *      Result may be cached.
- *
- *----------------------------------------------------------------------
- */
-
-
 /*
  *----------------------------------------------------------------------
  *
@@ -197,6 +211,23 @@ Ns_GetHostByAddrStatus(Tcl_DString *dsPtr, const char *addr)
     return DnsGet(GetHost, dsPtr, hostCache, addr, NS_FALSE);
 }
 
+/*
+ *----------------------------------------------------------------------
+ *
+ * Ns_GetHostByAddr, Ns_GetAddrByHost --
+ *
+ *      Convert an IP address to a hostname or vice versa.
+ *
+ * Results:
+ *      NS_TRUE and result is appended to dstring, NS_FALSE if name or
+ *      address not found. An error message may be logged if not
+ *      found.
+ *
+ * Side effects:
+ *      Result may be cached.
+ *
+ *----------------------------------------------------------------------
+ */
 bool
 Ns_GetHostByAddr(Tcl_DString *dsPtr, const char *addr)
 {
@@ -245,27 +276,75 @@ bool
 NsDnsGetCached(const char *host, Tcl_DString *dsPtr, Ns_Time *waitPtr,
                 bool *cacheEnabledPtr)
 {
-    bool found = NS_FALSE;
-
     *waitPtr = timeout;
     *cacheEnabledPtr = addrCache != NULL;
-    if (addrCache != NULL) {
+    return DnsReadCache(addrCache, host, dsPtr, NS_TRUE);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * DnsReadCache --
+ *
+ *      Read an available DNS result without waiting for a cache update.
+ *
+ * Results:
+ *      NS_TRUE on a hit, NS_FALSE otherwise.
+ *
+ * Side effects:
+ *      Appends the cached result on a hit.
+ *
+ *----------------------------------------------------------------------
+ */
+static bool
+DnsReadCache(Ns_Cache *cache, const char *key, Tcl_DString *dsPtr, bool all)
+{
+    bool found = NS_FALSE;
+
+    if (cache != NULL) {
         Ns_Entry *entry;
 
-        Ns_CacheLock(addrCache);
-        entry = Ns_CacheFindEntry(addrCache, host);
+        Ns_CacheLock(cache);
+        entry = Ns_CacheFindEntry(cache, key);
         if (entry != NULL) {
-            Tcl_DStringAppend(dsPtr, Ns_CacheGetValue(entry),
-                              (TCL_SIZE_T)Ns_CacheGetSize(entry));
+            DnsAppendResult(dsPtr, Ns_CacheGetValue(entry),
+                            (TCL_SIZE_T)Ns_CacheGetSize(entry), all);
             found = NS_TRUE;
         }
-        Ns_CacheUnlock(addrCache);
+        Ns_CacheUnlock(cache);
     }
     return found;
 }
 
+/*
+ *----------------------------------------------------------------------
+ *
+ * DnsAppendResult --
+ *
+ *      Append a complete DNS answer or its first address.
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Updates the supplied dynamic string.
+ *
+ *----------------------------------------------------------------------
+ */
+static void
+DnsAppendResult(Tcl_DString *dsPtr, const char *value, TCL_SIZE_T length, bool all)
+{
+    if (!all) {
+        const char *p = value;
 
-#if defined(HAVE_IPV6) && defined(HAVE_GETADDRINFO)
+        while (*p != '\0' && CHARTYPE(space, *p) == 0) {
+            ++p;
+        }
+        length = (TCL_SIZE_T)(p - value);
+    }
+    Tcl_DStringAppend(dsPtr, value, length);
+}
+
 /*
  *----------------------------------------------------------------------
  *
@@ -292,38 +371,14 @@ DnsInitAsync(void)
 
 
 
-/*
- *----------------------------------------------------------------------
- *
- * DnsFreeJob --
- *
- *      Release a completed job after its last subscriber has detached.
- *      The caller holds dnsLock.
- *
- * Results:
- *      None.
- *
- * Side effects:
- *      Frees the job and its address storage.
- *
- *----------------------------------------------------------------------
- */
-static void
-DnsFreeJob(DnsJob *jobPtr)
-{
-    Tcl_DStringFree(&jobPtr->addresses[0]);
-    Tcl_DStringFree(&jobPtr->addresses[1]);
-    ns_free(jobPtr->host);
-    ns_free(jobPtr);
-}
 
 /*
  *----------------------------------------------------------------------
  *
  * DnsStop --
  *
- *      Stop accepting work during shutdown. Detached workers drain their
- *      bounded queues. The wait phase obeys the shared shutdown deadline;
+ *      Stop accepting work during shutdown and wake timed callers.
+ *      The wait phase obeys the shared shutdown deadline;
  *      a blocked system lookup cannot extend it. Synchronization and cache
  *      objects remain valid until process exit, including after a timeout.
  *
@@ -350,6 +405,254 @@ DnsStop(const Ns_Time *timeoutPtr, void *arg)
         }
     }
     Ns_MutexUnlock(&dnsLock);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * DnsStartThread --
+ *
+ *      Start a detached resolver worker. The caller holds dnsLock.
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Registers the shared shutdown handler on first use.
+ *
+ *----------------------------------------------------------------------
+ */
+static void
+DnsStartThread(Ns_ThreadProc *proc, void *arg)
+{
+    if (workerCount == 0u) {
+        (void)Ns_RegisterAtShutdown(DnsStop, NULL);
+    }
+    workerCount++;
+    Ns_ThreadCreate(proc, arg, 0, NULL);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * DnsUnlinkLookupJob --
+ *
+ *      Remove a timed lookup from its queue. The caller holds dnsLock.
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Releases a queue slot.
+ *
+ *----------------------------------------------------------------------
+ */
+static void
+DnsUnlinkLookupJob(DnsLookupQueue *queuePtr, const DnsLookupJob *jobPtr)
+{
+    DnsLookupJob **linkPtr = &queuePtr->firstJob;
+
+    while (*linkPtr != jobPtr) {
+        linkPtr = &(*linkPtr)->nextPtr;
+    }
+    *linkPtr = jobPtr->nextPtr;
+    queuePtr->jobCount--;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * DnsFreeLookupJob --
+ *
+ *      Free a timed lookup after its last reference is released.
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Releases the job's key and result.
+ *
+ *----------------------------------------------------------------------
+ */
+static void
+DnsFreeLookupJob(DnsLookupJob *jobPtr)
+{
+    Tcl_DStringFree(&jobPtr->answer);
+    ns_free(jobPtr->key);
+    ns_free(jobPtr);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * DnsLookupWorker --
+ *
+ *      Run system lookups for callers with a deadline. Forward and
+ *      reverse lookups use separate worker capacity.
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Publishes the answer and notifies waiting callers.
+ *
+ *----------------------------------------------------------------------
+ */
+static void
+DnsLookupWorker(void *arg)
+{
+    DnsLookupQueue *queuePtr = arg;
+
+    Ns_ThreadSetName(queuePtr->reverse ? "-dns:reverse-" : "-dns:forward-");
+    Ns_MutexLock(&dnsLock);
+    while (!dnsStopping) {
+        DnsLookupJob *jobPtr;
+
+        for (jobPtr = queuePtr->firstJob; jobPtr != NULL; jobPtr = jobPtr->nextPtr) {
+            if (!jobPtr->running) {
+                break;
+            }
+        }
+        if (jobPtr == NULL) {
+            Ns_CondWait(&dnsCond, &dnsLock);
+            continue;
+        }
+        jobPtr->running = NS_TRUE;
+        Ns_MutexUnlock(&dnsLock);
+
+        jobPtr->status = queuePtr->reverse
+            ? Ns_GetHostByAddrStatus(&jobPtr->answer, jobPtr->key)
+            : NsGetAddrByHostStatus(&jobPtr->answer, jobPtr->key, NS_TRUE);
+
+        Ns_MutexLock(&dnsLock);
+        DnsUnlinkLookupJob(queuePtr, jobPtr);
+        jobPtr->done = NS_TRUE;
+        if (jobPtr->waiters == 0u) {
+            DnsFreeLookupJob(jobPtr);
+        }
+        Ns_CondBroadcast(&dnsCond);
+    }
+    workerCount--;
+    Ns_CondBroadcast(&dnsCond);
+    Ns_MutexUnlock(&dnsLock);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * NsDnsLookupTimed --
+ *
+ *      Read a cached answer immediately or wait until the specified
+ *      deadline for a system lookup. Coalesce identical requests and
+ *      bound each queue to 64 keys.
+ *
+ * Results:
+ *      NS_OK with the resolver status on completion, NS_TIMEOUT at the
+ *      deadline, NS_ERROR during shutdown or when the queue is full.
+ *
+ * Side effects:
+ *      May start resolver workers. A running system lookup can continue
+ *      after the caller times out and can still populate the DNS cache.
+ *
+ *----------------------------------------------------------------------
+ */
+Ns_ReturnCode
+NsDnsLookupTimed(Tcl_DString *dsPtr, const char *key, bool reverse, bool all,
+                 const Ns_Time *deadlinePtr, Ns_DnsStatus *statusPtr)
+{
+    DnsLookupQueue *queuePtr = reverse ? &timedReverse : &timedForward;
+    DnsLookupJob   *jobPtr, **linkPtr;
+    Ns_ReturnCode   result = NS_OK;
+    Ns_Time         now;
+
+    *statusPtr = NS_DNS_TEMPFAIL;
+    if (DnsReadCache(reverse ? hostCache : addrCache, key, dsPtr, reverse || all)) {
+        *statusPtr = NS_DNS_FOUND;
+        return NS_OK;
+    }
+
+    Ns_MutexLock(&dnsLock);
+    Ns_GetTime(&now);
+    if (Ns_DiffTime(&now, deadlinePtr, NULL) >= 0) {
+        Ns_MutexUnlock(&dnsLock);
+        return NS_TIMEOUT;
+    }
+
+    linkPtr = &queuePtr->firstJob;
+    while (*linkPtr != NULL && strcmp((*linkPtr)->key, key) != 0) {
+        linkPtr = &(*linkPtr)->nextPtr;
+    }
+    jobPtr = *linkPtr;
+    if (dnsStopping || (jobPtr == NULL && queuePtr->jobCount >= 64u)) {
+        Ns_MutexUnlock(&dnsLock);
+        return NS_ERROR;
+    }
+    if (jobPtr == NULL) {
+        jobPtr = ns_calloc(1u, sizeof(DnsLookupJob));
+        jobPtr->key = ns_strdup(key);
+        Tcl_DStringInit(&jobPtr->answer);
+        *linkPtr = jobPtr;
+        queuePtr->jobCount++;
+    }
+    jobPtr->waiters++;
+    if (!queuePtr->started) {
+        queuePtr->started = NS_TRUE;
+        for (unsigned int i = 0u; i < DNS_LOOKUP_WORKERS_PER_QUEUE; i++) {
+            DnsStartThread(DnsLookupWorker, queuePtr);
+        }
+    }
+    Ns_CondBroadcast(&dnsCond);
+    while (!jobPtr->done && !dnsStopping && result == NS_OK) {
+        result = Ns_CondTimedWait(&dnsCond, &dnsLock, deadlinePtr);
+    }
+    if (result == NS_OK) {
+        if (jobPtr->done) {
+            *statusPtr = jobPtr->status;
+            if (*statusPtr == NS_DNS_FOUND) {
+                DnsAppendResult(dsPtr, jobPtr->answer.string,
+                                jobPtr->answer.length, reverse || all);
+            }
+        } else {
+            result = NS_ERROR;
+        }
+    }
+    jobPtr->waiters--;
+    if (jobPtr->waiters == 0u) {
+        if (jobPtr->done) {
+            DnsFreeLookupJob(jobPtr);
+        } else if (!jobPtr->running) {
+            DnsUnlinkLookupJob(queuePtr, jobPtr);
+            DnsFreeLookupJob(jobPtr);
+        }
+    }
+    Ns_MutexUnlock(&dnsLock);
+    return result;
+}
+
+#if defined(HAVE_IPV6) && defined(HAVE_GETADDRINFO)
+/*
+ *----------------------------------------------------------------------
+ *
+ * DnsFreeJob --
+ *
+ *      Release a completed job after its last subscriber has detached.
+ *      The caller holds dnsLock.
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Frees the job and its address storage.
+ *
+ *----------------------------------------------------------------------
+ */
+static void
+DnsFreeJob(DnsJob *jobPtr)
+{
+    Tcl_DStringFree(&jobPtr->addresses[0]);
+    Tcl_DStringFree(&jobPtr->addresses[1]);
+    ns_free(jobPtr->host);
+    ns_free(jobPtr);
 }
 
 /*
@@ -556,10 +859,8 @@ NsDnsStart(const char *host, Tcl_DString *dsPtr, Ns_DnsRequest **requestPtr,
     *requestPtr = reqPtr;
     if (!dnsStarted) {
         dnsStarted = NS_TRUE;
-        workerCount = (unsigned int)Ns_NrElements(workerKinds);
-        (void)Ns_RegisterAtShutdown(DnsStop, NULL);
         for (size_t i = 0u; i < Ns_NrElements(workerKinds); i++) {
-            Ns_ThreadCreate(DnsWorker, &workerKinds[i], 0, NULL);
+            DnsStartThread(DnsWorker, &workerKinds[i]);
         }
     }
     Ns_CondBroadcast(&dnsCond);
@@ -651,13 +952,8 @@ NsDnsCancel(Ns_DnsRequest *requestPtr)
 
 /*
  * Legacy resolver builds retain synchronous lookup through the existing API.
- * No workers or notification sockets are allocated in these builds.
+ * No incremental workers or notification sockets are allocated here.
  */
-static void
-DnsInitAsync(void)
-{
-}
-
 bool
 NsDnsStart(const char *host, Tcl_DString *dsPtr, Ns_DnsRequest **requestPtr,
            Ns_Time *waitPtr)
@@ -769,19 +1065,7 @@ DnsGet(GetProc *getProc, Tcl_DString *dsPtr, Ns_Cache *cache, const char *key, b
     }
 
     if (status == NS_DNS_FOUND) {
-        if (getProc == GetAddrStatus && !all) {
-            /*
-             * When "all" is not specified for a GetAddr() call,
-             * return just the first address.
-             */
-            const char *p = ds.string;
-
-            while (*p != '\0' && CHARTYPE(space, *p) == 0) {
-                ++p;
-            }
-            Tcl_DStringSetLength(&ds, (TCL_SIZE_T)(p - ds.string));
-        }
-        Tcl_DStringAppend(dsPtr, ds.string, ds.length);
+        DnsAppendResult(dsPtr, ds.string, ds.length, getProc != GetAddrStatus || all);
     }
     Tcl_DStringFree(&ds);
 

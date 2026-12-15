@@ -20,6 +20,7 @@ temporary failure (including a DNS cache wait timeout), or
 
 [call [cmd ns_addrbyhost] \
 	[opt [option -all]] \
+	[opt [option "-timeout time"]] \
 	[opt --] \
 	[arg hostname]]
 
@@ -28,6 +29,13 @@ temporary failure (including a DNS cache wait timeout), or
 Name of the hostname to be resolved into IP address. When the option
 [option -all] is used, the function returns all resolved IP addresses
 for this host.
+
+[para]
+With [option -timeout], the command waits at most the specified time
+for an uncached lookup, including time queued for a resolver worker.
+A zero timeout only checks the DNS cache. On timeout, the command
+returns the Tcl error code [const {NS_DNS TIMEOUT}]. A system lookup
+already in progress can finish in the background and cache its result.
 
 [list_end]
 
