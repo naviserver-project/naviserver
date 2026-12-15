@@ -410,6 +410,8 @@ typedef struct ConnCtx {
     bool            settings_seen;             /* peer SETTINGS frame processed */
     bool            wants_write;               /* owned by the QUIC thread */
     bool            expecting_send;            /* set when request dispatched to app */
+    bool            preserve_response;         /* sticky: dispatched a request or queued a response */
+    bool            shutdown_rejected_incomplete; /* shutdown rejected an incomplete request */
     bool            conn_closed;
     bool            shutdownReported;          /* Shutdown diagnostic already emitted. */
     int             last_sd; // intermediate, for debuggung in ossl_conn_maybe_log_first_shutdown
@@ -5576,6 +5578,7 @@ h3_stream_submit_ready_headers(StreamCtx *sc)
         return -1;
     }
 
+    cc->preserve_response = NS_TRUE;
     Ns_AtomicUint32StoreRelaxed(&sc->hdrs_submitted, 1u);
 
     /* We can free the array; backing bytes live in resp_nv_store */
@@ -6591,6 +6594,9 @@ on_end_headers(nghttp3_conn *UNUSED(conn), int64_t stream_id, int fin,
                (long long)stream_id, (void*)sockPtr, peer);
 
         result = NsDispatchRequest(sockPtr);
+        if (result != NS_TIMEOUT) {
+            cc->preserve_response = NS_TRUE;
+        }
 
         if (result == NS_OK) {
             /* Keep the dispatch claim. */
@@ -9314,6 +9320,9 @@ SockDispatchFinishedRequest(StreamCtx *sc)
         }
 
         result = NsDispatchRequest(sockPtr);
+        if (result != NS_TIMEOUT) {
+            sc->cc->preserve_response = NS_TRUE;
+        }
 
         if (result == NS_TIMEOUT) {
             /*
@@ -10112,6 +10121,9 @@ QuicDriverStartDrain(NsTLSConfig *dc)
                     .quic_error_code = NGHTTP3_H3_REQUEST_REJECTED
                 };
 
+                if (!H3_IO_HAS(sc, H3_IO_RX_FIN | H3_IO_REQ_READY)) {
+                    sc->cc->shutdown_rejected_incomplete = NS_TRUE;
+                }
                 (void)SSL_stream_reset(stream, &args, sizeof(args));
                 (void)nghttp3_conn_shutdown_stream_read(sc->cc->h3conn, sc->h3_sid);
                 nghttp3_conn_shutdown_stream_write(sc->cc->h3conn, sc->h3_sid);
@@ -10273,9 +10285,11 @@ QuicDriverPoll(Driver *drvPtr, NsTLSH3Config *h3, size_t numitems,
  *
  *      Drive nonblocking QUIC shutdown so OpenSSL can flush pending
  *      output and close the connections within the server's shutdown
- *      deadline. At the earlier cutoff, attempt a rapid close and stop
- *      waiting for the peer. Use any remaining budget to release resources
- *      when their owners finish.
+ *      deadline. Skip the stream flush when an incomplete request was
+ *      rejected and the connection has no response to preserve. At
+ *      the earlier cutoff, attempt a rapid close and stop waiting for
+ *      the peer. Use any remaining budget to release resources when
+ *      their owners finish.
  *
  * Results:
  *      NS_TRUE if all transport resources were released. NS_FALSE if
@@ -10336,6 +10350,15 @@ QuicDriverFinishShutdown(Driver *drvPtr, NsTLSConfig *dc,
                 flags |= SSL_SHUTDOWN_FLAG_RAPID | SSL_SHUTDOWN_FLAG_NO_STREAM_FLUSH;
             } else if (Ns_DiffTime(&peerDeadline, &now, NULL) > 0) {
                 flags |= SSL_SHUTDOWN_FLAG_WAIT_PEER;
+            } else if (cc->shutdown_rejected_incomplete && !cc->preserve_response) {
+                /*
+                 * The rejected request has no response to deliver. Do not
+                 * wait for acknowledgement of control stream output such
+                 * as GOAWAY. Keep the normal flush if a response may have
+                 * been sent: OpenSSL can still have unacknowledged bytes
+                 * after the request stream has left our pollset.
+                 */
+                flags |= SSL_SHUTDOWN_FLAG_NO_STREAM_FLUSH;
             }
 
             ERR_clear_error();
