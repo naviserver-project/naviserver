@@ -712,8 +712,14 @@ static Ns_ReturnCode SockDispatchFinishedRequest(StreamCtx *sc)  NS_GNUC_NONNULL
 
 static void  QuicDriverStartDrain(NsTLSConfig *dc) NS_GNUC_NONNULL(1);
 static bool  QuicDriverHasLiveRequests(const NsTLSH3Config *h3) NS_GNUC_NONNULL(1);
-static bool  QuicDriverFinishShutdown(Driver *drvPtr, NsTLSConfig *dc, TCL_SIZE_T nrBindaddrs, const Ns_Time *deadlinePtr)
-    NS_GNUC_NONNULL(1,2,4);
+static void  QuicDriverForceCloseTime(const Ns_Time *startedPtr, const Ns_Time *deadlinePtr, Ns_Time *forcePtr)
+    NS_GNUC_NONNULL(1,2,3);
+static int   QuicDriverPoll(Driver *drvPtr, NsTLSH3Config *h3, size_t numitems,
+                           const struct timeval *timeoutPtr, size_t *resultPtr)
+    NS_GNUC_NONNULL(1,2,4,5);
+static bool  QuicDriverFinishShutdown(Driver *drvPtr, NsTLSConfig *dc, TCL_SIZE_T nrBindaddrs,
+                                      const Ns_Time *forcePtr, const Ns_Time *deadlinePtr)
+    NS_GNUC_NONNULL(1,2,4,5);
 
 static Ns_ThreadProc QuicThread;
 static Ns_DriverListenProc Listen;
@@ -10150,12 +10156,126 @@ QuicDriverHasLiveRequests(const NsTLSH3Config *h3)
 /*
  *----------------------------------------------------------------------
  *
+ * QuicDriverForceCloseTime --
+ *
+ *      Leave time to attempt CONNECTION_CLOSE and release resources before
+ *      the main thread stops waiting for the driver. Reserve 10% of the
+ *      budget available when the stop was published, with a 50 ms minimum
+ *      and a 250 ms maximum. Use the entire budget for close when less
+ *      than 50 ms is available. The process deadline never moves.
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Stores the absolute cutoff for graceful draining in forcePtr.
+ *
+ *----------------------------------------------------------------------
+ */
+static void
+QuicDriverForceCloseTime(const Ns_Time *startedPtr, const Ns_Time *deadlinePtr,
+                         Ns_Time *forcePtr)
+{
+    Ns_Time budget;
+
+    *forcePtr = *startedPtr;
+    if (Ns_DiffTime(deadlinePtr, startedPtr, &budget) > 0) {
+        long reserve;
+
+        if (budget.sec >= 3) {
+            reserve = 250000L;
+        } else {
+            const long usec = (long)budget.sec * 1000000L + budget.usec;
+
+            reserve = MIN(250000L, MAX(50000L, usec / 10L));
+        }
+
+        *forcePtr = *deadlinePtr;
+        forcePtr->usec -= reserve;
+        Ns_AdjTime(forcePtr);
+        if (Ns_DiffTime(forcePtr, startedPtr, NULL) < 0) {
+            *forcePtr = *startedPtr;
+        }
+    }
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * QuicDriverPoll --
+ *
+ *      Poll OpenSSL for QUIC events and check for a server stop between
+ *      short waits. SSL_poll() cannot watch the driver's trigger socket.
+ *      Slice the wait at 10 ms so an idle poll cannot hide a short shutdown
+ *      budget. Keep the original poll timeout for the caller's maintenance
+ *      pass; an empty intermediate slice only checks the stop flag.
+ *      This bounds the poll wait, but cannot ensure the thread runs in time.
+ *
+ * Results:
+ *      The SSL_poll() result, or -1 if a stop request was observed between
+ *      slices. The caller must recheck the driver flags before polling again.
+ *
+ * Side effects:
+ *      Updates the pollset's returned events and the count in resultPtr.
+ *
+ *----------------------------------------------------------------------
+ */
+static int
+QuicDriverPoll(Driver *drvPtr, NsTLSH3Config *h3, size_t numitems,
+               const struct timeval *timeoutPtr, size_t *resultPtr)
+{
+    static const struct timeval maxSlice = {0, 10000};
+    struct timeval              slice = *timeoutPtr;
+    Ns_Time                     end;
+    int                         rc;
+
+    if (slice.tv_sec == 0 && slice.tv_usec <= maxSlice.tv_usec) {
+        return SSL_poll(h3->poll_items, numitems, sizeof(SSL_POLL_ITEM),
+                        &slice, SSL_POLL_FLAG_NO_HANDLE_EVENTS, resultPtr);
+    }
+
+    Ns_GetTime(&end);
+    Ns_IncrTime(&end, (time_t)timeoutPtr->tv_sec, (long)timeoutPtr->tv_usec);
+    slice = maxSlice;
+    for (;;) {
+        Ns_Time now, left;
+        bool    stopping;
+
+        rc = SSL_poll(h3->poll_items, numitems, sizeof(SSL_POLL_ITEM),
+                      &slice, SSL_POLL_FLAG_NO_HANDLE_EVENTS, resultPtr);
+        if (rc != 1 || *resultPtr > 0u) {
+            break;
+        }
+
+        Ns_MutexLock(&drvPtr->lock);
+        stopping = (drvPtr->flags & NS_DRIVER_THREAD_SHUTDOWN) != 0u;
+        Ns_MutexUnlock(&drvPtr->lock);
+        if (stopping) {
+            rc = -1;
+            break;
+        }
+
+        Ns_GetTime(&now);
+        if (Ns_DiffTime(&end, &now, &left) <= 0) {
+            break;
+        }
+        if (left.sec == 0 && left.usec < maxSlice.tv_usec) {
+            NsTimeToTimeval(&left, &slice);
+        }
+    }
+    return rc;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
  * QuicDriverFinishShutdown --
  *
  *      Drive nonblocking QUIC shutdown so OpenSSL can flush pending
  *      output and close the connections within the server's shutdown
- *      deadline. At the deadline, attempt a rapid close and stop
- *      waiting for the peer.
+ *      deadline. At the earlier cutoff, attempt a rapid close and stop
+ *      waiting for the peer. Use any remaining budget to release resources
+ *      when their owners finish.
  *
  * Results:
  *      NS_TRUE if all transport resources were released. NS_FALSE if
@@ -10171,7 +10291,8 @@ QuicDriverHasLiveRequests(const NsTLSH3Config *h3)
  */
 static bool
 QuicDriverFinishShutdown(Driver *drvPtr, NsTLSConfig *dc,
-                         TCL_SIZE_T nrBindaddrs, const Ns_Time *deadlinePtr)
+                         TCL_SIZE_T nrBindaddrs, const Ns_Time *forcePtr,
+                         const Ns_Time *deadlinePtr)
 {
     NsTLSH3Config *h3 = &dc->u.h3;
     struct pollfd  fds[MAX_LISTEN_ADDR_PER_DRIVER];
@@ -10193,12 +10314,13 @@ QuicDriverFinishShutdown(Driver *drvPtr, NsTLSConfig *dc,
     }
 
     for (;;) {
-        Ns_Time now, left;
-        bool    expired;
-        size_t  i = 0u;
+        Ns_Time        now, left;
+        const Ns_Time *waitUntil;
+        bool           forceClose;
+        size_t         i = 0u, rapidAttempts = 0u;
 
         Ns_GetTime(&now);
-        expired = Ns_DiffTime(deadlinePtr, &now, &left) <= 0;
+        forceClose = Ns_DiffTime(forcePtr, &now, NULL) <= 0;
 
         while (i < h3->conns.size) {
             ConnCtx                   *cc = h3->conns.data[i];
@@ -10210,7 +10332,7 @@ QuicDriverFinishShutdown(Driver *drvPtr, NsTLSConfig *dc,
             uint64_t                  flags = SSL_SHUTDOWN_FLAG_NO_BLOCK;
             int                       rc, sslError = SSL_ERROR_NONE;
 
-            if (expired) {
+            if (forceClose) {
                 flags |= SSL_SHUTDOWN_FLAG_RAPID | SSL_SHUTDOWN_FLAG_NO_STREAM_FLUSH;
             } else if (Ns_DiffTime(&peerDeadline, &now, NULL) > 0) {
                 flags |= SSL_SHUTDOWN_FLAG_WAIT_PEER;
@@ -10218,13 +10340,14 @@ QuicDriverFinishShutdown(Driver *drvPtr, NsTLSConfig *dc,
 
             ERR_clear_error();
             rc = SSL_shutdown_ex(conn, flags, &args, sizeof(args));
-            if (expired) {
+            if (forceClose) {
                 (void)SSL_handle_events(conn);
+                rapidAttempts++;
             } else if (rc < 0) {
                 sslError = SSL_get_error(conn, rc);
             }
 
-            if (expired || rc == 1
+            if (forceClose || rc == 1
                 || (rc < 0 && sslError != SSL_ERROR_WANT_READ
                     && sslError != SSL_ERROR_WANT_WRITE)) {
                 h3_conn_mark_closing(cc);
@@ -10235,6 +10358,11 @@ QuicDriverFinishShutdown(Driver *drvPtr, NsTLSConfig *dc,
             }
         }
 
+        if (rapidAttempts > 0u) {
+            Ns_Log(Notice, "%s: attempted rapid HTTP/3 close for %zu connection(s)",
+                   drvPtr->threadName, rapidAttempts);
+        }
+
         /*
          * Free streams before their parent connections. The sweep leaves
          * delivery-owned streams (and their parents) on the deferred list.
@@ -10243,13 +10371,14 @@ QuicDriverFinishShutdown(Driver *drvPtr, NsTLSConfig *dc,
         if (h3->conns.size == 0u && h3->dead_items.size == 0u) {
             break;
         }
-        if (expired) {
+        Ns_GetTime(&now);
+        if (forceClose && Ns_DiffTime(deadlinePtr, &now, NULL) <= 0) {
             Ns_Log(Notice, "H3: retaining driver resources for outstanding deliveries at shutdown");
             return NS_FALSE;
         }
 
-        Ns_GetTime(&now);
-        if (nrBindaddrs > 0 && Ns_DiffTime(deadlinePtr, &now, &left) > 0) {
+        waitUntil = forceClose ? deadlinePtr : forcePtr;
+        if (nrBindaddrs > 0 && Ns_DiffTime(waitUntil, &now, &left) > 0) {
             time_t ms = Ns_TimeToMilliseconds(&left);
 
             /*
@@ -10323,6 +10452,7 @@ QuicThread(void *arg)
     SSL_CTX            *h3ctx;
     bool                draining = NS_FALSE;
     Ns_Time             deadline = {0, 0};
+    Ns_Time             forceCloseAt = {0, 0};
     unsigned int        flags = NS_DRIVER_THREAD_STARTED;
     H3NoProgressWatch   watch = {0u, NS_FALSE};
     uint64_t            previous_epoch;
@@ -10412,6 +10542,7 @@ QuicThread(void *arg)
             draining = (drvPtr->flags & NS_DRIVER_THREAD_SHUTDOWN) != 0u;
             if (draining) {
                 deadline = drvPtr->shutdownDeadline;
+                QuicDriverForceCloseTime(&drvPtr->shutdownStarted, &deadline, &forceCloseAt);
             }
             Ns_MutexUnlock(&drvPtr->lock);
 
@@ -10421,7 +10552,7 @@ QuicThread(void *arg)
             Ns_Time now, left;
 
             Ns_GetTime(&now);
-            if (Ns_DiffTime(&deadline, &now, &left) <= 0
+            if (Ns_DiffTime(&forceCloseAt, &now, &left) <= 0
                 || (!justStartedDrain && !QuicDriverHasLiveRequests(h3))) {
                 break;
             }
@@ -10527,8 +10658,11 @@ QuicThread(void *arg)
         }
         */
 
-        rc = SSL_poll(h3->poll_items, numitems, sizeof(SSL_POLL_ITEM), thisTimeout,
-                       SSL_POLL_FLAG_NO_HANDLE_EVENTS, &poll_result_count);
+        rc = QuicDriverPoll(drvPtr, h3, numitems, thisTimeout, &poll_result_count);
+        if (rc < 0) {
+            /* Observe the newly published stop before handling more events. */
+            continue;
+        }
 
         /*Ns_Log(Ns_LogQuicDebug, "[%lld] H3D SSL_poll returns rc %d with %ld items with events"
           (long long)dc->iter, rc, poll_result_count);*/
@@ -11108,7 +11242,7 @@ QuicThread(void *arg)
     }
 
     flags = NS_DRIVER_THREAD_STOPPED;
-    if (!QuicDriverFinishShutdown(drvPtr, dc, nrBindaddrs, &deadline)) {
+    if (!QuicDriverFinishShutdown(drvPtr, dc, nrBindaddrs, &forceCloseAt, &deadline)) {
         flags |= NS_DRIVER_THREAD_DEFERRED_CLEANUP;
     }
     Ns_Log(Notice, "exiting");
