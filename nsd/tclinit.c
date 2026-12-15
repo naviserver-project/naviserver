@@ -2313,6 +2313,7 @@ UpdateInterp(NsInterp *itPtr)
 {
     NsServer   *servPtr;
     int         result = TCL_OK, epoch;
+    int         activeUpdates = 0, updateLimit = 0;
     TCL_SIZE_T  scriptLength = 0;
     const char *script = NULL;
     bool        doUpdateNow = NS_FALSE;
@@ -2333,13 +2334,19 @@ UpdateInterp(NsInterp *itPtr)
     if (itPtr->epoch != servPtr->tcl.epoch) {
         epoch = servPtr->tcl.epoch;
         /*
-         * The epoch has changed. Perform the interpreter update now, when
-         * either (a) the interpreter is fresh, or (b) when the concurrently
-         * running updates are below "maxConcurrentUpdates".
+         * Reserve an update slot under the process-wide lock. A fresh
+         * interpreter must initialize even when all slots are occupied.
          */
-        doUpdateNow = (itPtr->epoch < 1) || (concurrentUpdates < maxConcurrentUpdates);
+        Ns_MutexLock(&updateLock);
+        updateLimit = maxConcurrentUpdates;
+        doUpdateNow = (itPtr->epoch < 1) || (concurrentUpdates < updateLimit);
         if (doUpdateNow) {
             concurrentUpdates++;
+        }
+        activeUpdates = concurrentUpdates;
+        Ns_MutexUnlock(&updateLock);
+
+        if (doUpdateNow) {
             script = ns_strdup(servPtr->tcl.script);
             scriptLength = servPtr->tcl.length;
         }
@@ -2353,28 +2360,28 @@ UpdateInterp(NsInterp *itPtr)
             Ns_Time startTime, now, diffTime;
 
             Ns_Log(Notice, "start update interpreter %s to epoch %d, concurrent %d",
-                   servPtr->server, epoch, concurrentUpdates);
+                   servPtr->server, epoch, activeUpdates);
             Ns_GetTime(&startTime);
             result = Tcl_EvalEx(itPtr->interp, script,
                                 scriptLength, TCL_EVAL_GLOBAL);
             Ns_GetTime(&now);
             Ns_DiffTime(&now, &startTime, &diffTime);
+            itPtr->epoch = epoch;
+            ns_free_const(script);
+
+            Ns_MutexLock(&updateLock);
+            activeUpdates = concurrentUpdates--;
+            Ns_MutexUnlock(&updateLock);
+
             Ns_Log(Notice, "update interpreter %s to epoch %d done, trace %s, time "
                    NS_TIME_FMT " secs concurrent %d",
                    servPtr->server, epoch,
                    GetTraceLabel(itPtr->currentTrace),
                    (int64_t) diffTime.sec, diffTime.usec,
-                   concurrentUpdates);
-
-            itPtr->epoch = epoch;
-            ns_free_const(script);
-
-            Ns_MutexLock(&updateLock);
-            concurrentUpdates--;
-            Ns_MutexUnlock(&updateLock);
+                   activeUpdates);
         } else {
             Ns_Log(Notice, "postponed update, %s epoch %d interpreter (concurrent %d max %d)",
-                   servPtr->server, epoch, concurrentUpdates, maxConcurrentUpdates);
+                   servPtr->server, epoch, activeUpdates, updateLimit);
         }
     }
 

@@ -385,6 +385,9 @@ ns_section ns/parameters {
     #
     # ns_param concurrentinterpcreate false ;# default: true
 
+    # Limit concurrent blueprint updates for existing interpreters after a reload.
+    # ns_param maxconcurrentupdates 5 ;# default: 1000 (effectively disables the limit)
+
     # Enforce sequential thread initialization. This is usually not
     # desirable, but can help when investigating rare crashes or when
     # debugging with tools like valgrind.
