@@ -73,6 +73,13 @@ test ns_getcontent-1.0  {syntax: ns_getformfile} -body {
 namespace eval ::formProbe {}
 proc ::formProbe::setup {} {
     set child [interp create]
+    # A plain child interpreter has no NaviServer compatibility setup.
+    $child eval [list set auto_path $::auto_path]
+    $child eval {
+        if {[package vcompare [info tclversion] 8.6] < 0} {
+            package require try
+        }
+    }
     $child eval [list proc ns_getform [info args ns_getform] [info body ns_getform]]
     $child eval {
         set logs {}
