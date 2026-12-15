@@ -181,7 +181,22 @@ proc ns_getform {args}  {
         try {
             set ::_ns_form [ns_conn form -fallbackcharset $fallbackcharset]
         } on error {errorMsg errorDict} {
-            ns_log warning "'ns_conn form' raised error: $errorMsg\n[ns_set format [ns_conn headers]]"
+            #
+            # Opt-in probe reporting replaces the regular diagnostic for the
+            # recognized scanner suffix. Other encoding errors are unchanged.
+            # The flag is cleared by ns_cleanupvars between requests.
+            # Only server-defined text and the peer address enter the marker.
+            #
+            if {[ns_config -bool "ns/server/[ns_info server]" logfail2banprobes false]
+                && [dict get $errorDict -errorcode] eq "NS_INVALID_UTF8"
+                && [string match -nocase {*%c0%a7%c0%a2%252527%252522%5c'%5c"*} $errorMsg]} {
+                if {![info exists ::_ns_form_probe_logged]} {
+                    set ::_ns_form_probe_logged 1
+                    ns_log Notice "F2B_NAVISERVER_PROBE ip=[ns_conn peeraddr] reason=invalid-utf8-injection"
+                }
+            } else {
+                ns_log warning "'ns_conn form' raised error: $errorMsg\n[ns_set format [ns_conn headers]]"
+            }
             return -options $errorDict $errorMsg
         }
         #set ::_ns_form [ns_conn form -fallbackcharset $fallbackcharset]

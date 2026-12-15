@@ -68,6 +68,181 @@ test ns_getcontent-1.0  {syntax: ns_getformfile} -body {
 
 
 
+
+# Exercise the decoding-error path without changing commands in request threads.
+namespace eval ::formProbe {}
+proc ::formProbe::setup {} {
+    set child [interp create]
+    $child eval [list proc ns_getform [info args ns_getform] [info body ns_getform]]
+    $child eval {
+        set logs {}
+        set enabled 1
+        proc ns_info args {return test}
+        proc ns_config args {
+            if {[lrange $args 0 end-1] ne {-bool ns/server/test logfail2banprobes}} {
+                error "Unexpected configuration lookup: $args"
+            }
+            if {[info exists ::enabled]} {return $::enabled}
+            return [lindex $args end]
+        }
+        set errorCode NS_INVALID_UTF8
+        set message {cannot decode 'q=x%C0%A7%C0%A2%252527%252522%5C'%5C"'; contains invalid UTF-8}
+        proc ns_parseargs args {uplevel 1 {set fallbackcharset {}; set charset {}}}
+        proc ns_conn {operation args} {
+            switch $operation {
+                isconnected {return 1}
+                peeraddr {return 192.0.2.10}
+                headers {return headers}
+                form {return -code error -errorcode $::errorCode $::message}
+                default {error "Unexpected ns_conn operation: $operation"}
+            }
+        }
+        proc ns_set args {return headers}
+        proc ns_log {severity message} {lappend ::logs [list $severity $message]}
+        proc markers {} {
+            lsearch -all -inline -index 1 -glob $::logs {F2B_NAVISERVER_PROBE *}
+        }
+    }
+    return $child
+}
+
+test ns_getform-probe-1.0 {recognized probe emits a fixed marker and preserves the error} -setup {
+    set child [::formProbe::setup]
+} -body {
+    $child eval {
+        set code [catch {ns_getform} result options]
+        list $code [expr {$result eq $message}] [dict get $options -errorcode] [markers]
+    }
+} -cleanup {interp delete $child} -result {1 1 NS_INVALID_UTF8 {{Notice {F2B_NAVISERVER_PROBE ip=192.0.2.10 reason=invalid-utf8-injection}}}}
+
+test ns_getform-probe-1.1 {repeated recognized probe failures emit only one log entry} -setup {
+    set child [::formProbe::setup]
+} -body {
+    $child eval {
+        catch {ns_getform}
+        catch {ns_getform}
+        list [llength [markers]] [llength $logs]
+    }
+} -cleanup {interp delete $child} -result {1 1}
+
+test ns_getform-probe-1.2 {signature matching is case insensitive} -setup {
+    set child [::formProbe::setup]
+} -body {
+    $child eval {
+        set message [string tolower $message]
+        catch {ns_getform}
+        llength [markers]
+    }
+} -cleanup {interp delete $child} -result 1
+
+foreach {name setting} {default absent disabled 0} {
+    test ns_getform-probe-1.$name {probe reporting is disabled by default and can be disabled explicitly} -setup {
+        set child [::formProbe::setup]
+        if {$setting eq "absent"} {
+            $child eval {unset enabled}
+        } else {
+            $child eval [list set enabled $setting]
+        }
+    } -body {
+        $child eval {
+            catch {ns_getform}
+            catch {ns_getform}
+            list [llength [markers]] [llength $logs] [lindex $logs 0 0]
+        }
+    } -cleanup {interp delete $child} -result {0 2 warning}
+}
+
+foreach {name message code} {
+    ordinary {cannot decode 'q=caf%E9'; contains invalid UTF-8} NS_INVALID_UTF8
+    incomplete {cannot decode 'q=%C0%A7%C0%A2'; contains invalid UTF-8} NS_INVALID_UTF8
+    unrelated {cannot decode 'q=%C0%A7%C0%A2%252527%252522%5C'%5C"'} NS_INVALID_JSON
+} {
+    test ns_getform-probe-2.$name {ordinary encoding errors and unrelated failures are not probes} -setup {
+        set child [::formProbe::setup]
+        $child eval [list set message $message]
+        $child eval [list set errorCode $code]
+    } -body {
+        $child eval {
+            catch {ns_getform}
+            list [llength [markers]] [llength $logs]
+        }
+    } -cleanup {interp delete $child} -result {0 1}
+}
+
+# Real requests verify native decoding, one notice for retries, and cleanup
+# between requests, using the existing HTTP test server.
+testConstraint serverListen [expr {[ns_config test listenport] ne ""}]
+
+foreach enabled {0 1} {
+    test ns_getform-probe-3.$enabled {native decoding honors opt-in logging and request cleanup} -constraints serverListen -setup {
+        set section [ns_configsection "ns/server/[ns_info server]"]
+        set oldIndex [ns_set ifind $section logfail2banprobes]
+        set oldValue [ns_set iget $section logfail2banprobes]
+        ns_set update $section logfail2banprobes $enabled
+        set requestHeaders [ns_set create headers Content-Type application/x-www-form-urlencoded]
+        nsv_set form-probe entries {}
+        set noticeEnabled [ns_logctl severity Notice]
+        set warningEnabled [ns_logctl severity Warning]
+        ns_logctl severity Notice on
+        ns_logctl severity Warning on
+        set filter [ns_logctl register {apply {{severity timestamp message} {
+            if {[string match {F2B_NAVISERVER_PROBE *} $message]
+                || [string match {'ns_conn form' raised error:*} $message]} {
+                nsv_lappend form-probe entries [list $severity $message]
+            }
+        }}}]
+        ns_register_proc POST /__form_probe {
+            ns_urlcharset utf-8
+            set codes {}
+            for {set i 0} {$i < 2} {incr i} {
+                catch {ns_getform -fallbackcharset utf-8} result options
+                lappend codes [dict get $options -errorcode]
+            }
+            ns_return 200 text/plain $codes
+        }
+    } -body {
+        set bodies {}
+        foreach payload {
+            {q=x%C0%A7%C0%A2%252527%252522%5C'%5C"}
+            {q=caf%E9}
+            {q=x%c0%a7%c0%a2%252527%252522%5c'%5c"}
+        } {
+            set reply [ns_http run -method POST -body $payload \
+                -headers $requestHeaders [ns_config test listenurl]/__form_probe]
+            lappend bodies [dict get $reply body]
+        }
+        set expected [expr {$enabled ? 4 : 6}]
+        set end [expr {[clock milliseconds] + 2000}]
+        while {[llength [nsv_get form-probe entries]] < $expected && [clock milliseconds] < $end} {
+            ns_sleep 0.01
+        }
+        set entries [nsv_get form-probe entries]
+        set notices [lsearch -all -inline -index 0 $entries Notice]
+        set warnings [lsearch -all -inline -index 0 $entries Warning]
+        set valid 1
+        foreach entry $notices {
+            if {![string match {F2B_NAVISERVER_PROBE ip=* reason=invalid-utf8-injection} [lindex $entry 1]]} {set valid 0}
+        }
+        list $bodies [llength $notices] [llength $warnings] $valid
+    } -cleanup {
+        if {$oldIndex < 0} {
+            ns_set idelkey $section logfail2banprobes
+        } else {
+            ns_set update $section logfail2banprobes $oldValue
+        }
+        ns_set free $requestHeaders
+        ns_unregister_op POST /__form_probe
+        ns_logctl unregister $filter
+        ns_logctl severity Notice $noticeEnabled
+        ns_logctl severity Warning $warningEnabled
+        nsv_unset -nocomplain form-probe
+    } -result [list {{NS_INVALID_UTF8 NS_INVALID_UTF8} {NS_INVALID_UTF8 NS_INVALID_UTF8} {NS_INVALID_UTF8 NS_INVALID_UTF8}} \
+        [expr {$enabled ? 2 : 0}] [expr {$enabled ? 2 : 6}] 1]
+}
+
+rename ::formProbe::setup {}
+namespace delete ::formProbe
+
 cleanupTests
 
 #

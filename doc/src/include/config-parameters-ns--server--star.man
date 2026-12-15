@@ -160,6 +160,14 @@ Directory for per-server log files; relative paths are resolved against the serv
 [item] Type: [const "path"]
 [list_end]
 
+[def "Parameter name: [emph "logfail2banprobes"]"]
+Enable opt-in Fail2Ban notices for recognized injection probes. Currently, [cmd ns_getform] uses this setting for recognized invalid-UTF-8 injection probes. A matching request produces one [const {F2B_NAVISERVER_PROBE}] notice with its peer address and a fixed reason, replacing the regular form-decoding warning. Repeated decoding attempts within that request do not repeat the notice or form-decoding warning. Ordinary decoding failures retain their diagnostics. This setting does not suppress lower-level decoder diagnostics or configure Fail2Ban itself.
+
+[list_begin itemized]
+[item] Type: [const "boolean"]
+[item] Default: [const "false"]
+[list_end]
+
 [def "Parameter name: [emph "lowwatermark"]"]
 Create more threads above this queue fill percentage
 
