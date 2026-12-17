@@ -849,6 +849,7 @@ typedef struct ConnPool {
             Conn           *firstPtr;
             Conn           *lastPtr;
             Ns_AtomicUint32 num;
+            uint32_t        peak;   /* Protected by wqueue.lock. */
         } wait;
 
         Ns_Cond  cond;

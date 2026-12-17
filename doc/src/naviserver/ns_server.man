@@ -444,9 +444,13 @@ path are unmapped.
 [call [cmd  ns_server] \
 	[opt [option "-server [arg server]"]] \
 	[opt [option "-pool [arg value]"]] \
-	[cmd waiting]]
+	[cmd waiting] [opt [option -resetpeak]]]
 
 Returns the number of connections waiting (i.e. queued) to be processed.
+With [option -resetpeak], returns the greatest number waiting since the
+previous reset or server startup and resets the peak to the current queue
+depth. The peak and reset are shared by all interpreters. When using
+[cmd ns_stats] periodic sampling, leave resets to that sampler.
 
 [list_end]
 

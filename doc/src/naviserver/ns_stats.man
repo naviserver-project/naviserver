@@ -75,6 +75,12 @@ Historical loss events can be located only to their measured intervals, not to a
 exact instant within an interval; missing history is not evidence of zero loss.
 
 [para]
+Periodic samples include a pool gauge [const waitingPeak] when supported by
+the core. It records the maximum queue depth between consecutive sampler
+reads. The first read establishes the baseline. On-demand snapshots and
+display-window samples leave the baseline intact.
+
+[para]
 [option -window] selects a display period from the bounded recent memory buffer,
 without changing the sampling schedule. The default 0 uses the latest single
 interval. Values up to the configured memory window limit accept time units, for example 60s.

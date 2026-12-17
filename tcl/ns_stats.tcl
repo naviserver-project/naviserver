@@ -1659,6 +1659,19 @@ proc ::ns::stats::defineClass {name args} {
                 set pair [nsv_get ns_stats pair]
                 set previous [expr {$pair eq "" ? "" : [dict get $pair raw]}]
                 set sample [:calculate $current $previous [dict get $state interval] [dict get $state instance]]
+                # Only the periodic sampler advances the shared queue-peak baseline.
+                dict for {s serverEntry} [dict get $current servers] {
+                    foreach p [dict keys [dict get $serverEntry pools]] {
+                        set pool [expr {$p eq "default" ? "" : $p}]
+                        if {![catch {ns_server -server $s -pool $pool waiting -resetpeak} peak]} {
+                            set path [list servers $s pools $p gauges waitingPeak]
+                            dict set current {*}$path $peak
+                            if {[dict get $sample sampling ready] && [dict exists $previous {*}$path]} {
+                                dict set sample {*}$path $peak
+                            }
+                        }
+                    }
+                }
                 set threshold [ns_config -int -min 1 ns/stats storageStallThresholdMs 20]
                 dict set sample storageStalls [:storageStallRecords $sample $threshold]
                 :retainStorageStalls $sample

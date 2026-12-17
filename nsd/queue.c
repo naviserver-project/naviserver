@@ -822,6 +822,8 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
              * There is no connection thread ready, so we add the
              * connection to the waiting queue.
              */
+            uint32_t depth;
+
             Ns_AtomicUint32StoreRelease(&connPtr->state, (uint32_t)NS_CONN_STATE_QUEUED);
 
             Ns_MutexLock(&poolPtr->wqueue.lock);
@@ -831,7 +833,10 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
                 poolPtr->wqueue.wait.lastPtr->nextPtr = connPtr;
             }
             poolPtr->wqueue.wait.lastPtr = connPtr;
-            (void)Ns_AtomicUint32FetchAddRelaxed(&poolPtr->wqueue.wait.num, 1u);
+            depth = Ns_AtomicUint32FetchAddRelaxed(&poolPtr->wqueue.wait.num, 1u) + 1u;
+            if (depth > poolPtr->wqueue.wait.peak) {
+                poolPtr->wqueue.wait.peak = depth;
+            }
             Ns_MutexUnlock(&poolPtr->wqueue.lock);
             Ns_MutexUnlock(&poolPtr->tqueue.lock);
 
@@ -2156,13 +2161,29 @@ NsTclServerObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tc
          * The following subcommands are pool-specific (allow -pool option)
          */
 
-    case SWaitingIdx:
-        if (Ns_ParseObjv(NULL, NULL, interp, objc-nargs, objc, objv) == NS_OK) {
-            Tcl_SetObjResult(interp,
-                             Tcl_NewIntObj((int)Ns_AtomicUint32LoadRelaxed(&poolPtr->wqueue.wait.num)));
+    case SWaitingIdx: {
+        bool resetPeak = NS_FALSE;
+        Ns_ObjvSpec waitingOpts[] = {
+            {"-resetpeak", Ns_ObjvBool, &resetPeak, INT2PTR(NS_TRUE)},
+            {NULL, NULL, NULL, NULL}
+        };
+
+        if (Ns_ParseObjv(waitingOpts, NULL, interp, objc-nargs, objc, objv) == NS_OK) {
+            uint32_t waiting;
+
+            if (resetPeak) {
+                Ns_MutexLock(&poolPtr->wqueue.lock);
+                waiting = poolPtr->wqueue.wait.peak;
+                poolPtr->wqueue.wait.peak = Ns_AtomicUint32LoadRelaxed(&poolPtr->wqueue.wait.num);
+                Ns_MutexUnlock(&poolPtr->wqueue.lock);
+            } else {
+                waiting = Ns_AtomicUint32LoadRelaxed(&poolPtr->wqueue.wait.num);
+            }
+            Tcl_SetObjResult(interp, Tcl_NewIntObj((int)waiting));
             result = TCL_OK;
         }
         break;
+    }
 
 #ifdef NS_WITH_DEPRECATED
     case SKeepaliveIdx:
