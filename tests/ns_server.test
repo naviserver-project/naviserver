@@ -149,8 +149,7 @@ test ns_server-1.2.24 {syntax: ns_server vhostenabled} -body {
 
 test ns_server-1.2.25 {syntax: ns_server waiting} -body {
     ns_server waiting - x
-} -returnCodes {error ok} -result {wrong # args: should be "ns_server waiting"}
-# falling into legacy syntax: should be {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? waiting"}
+} -returnCodes error -result {wrong # args: should be "ns_server waiting ?-resetpeak?"}
 
 test ns_server-1.2.26 {syntax: ns_server authprocs} -body {
     ns_server authprocs "" -
@@ -405,6 +404,10 @@ test ns_server-2.6 {basic operation} -body {
 test ns_server-2.7 {basic operation} -body {
     ns_server waiting
 } -match exact -result 0
+
+test ns_server-2.7.1 {read and reset the waiting peak} -body {
+    expr {[ns_server waiting -resetpeak] >= 0}
+} -result 1
 
 test ns_server-2.8 {register filter and query} -setup {
     proc _filter_do_nothing {args} {

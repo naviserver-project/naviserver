@@ -1900,6 +1900,7 @@ NsTclServerObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tc
          * Just for backwards compatibility
          */
         if (nargs > 0
+            && !(subcmd == SWaitingIdx && Tcl_GetString(objv[objc-nargs])[0] == '-')
             && !(subcmd == SActiveIdx
                  && (STREQ(Tcl_GetString(objv[objc-nargs]), "-checkforproxy")
                      || STREQ(Tcl_GetString(objv[objc-nargs]), "-logidentifier")
