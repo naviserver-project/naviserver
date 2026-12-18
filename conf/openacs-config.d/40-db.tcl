@@ -157,7 +157,7 @@ if {"nsdblmdb" in $extramodules} {
     }
     ns_section ns/db/pool/throttle_lmdb {
         ns_param driver      lmdb
-        ns_param datasource  [file join $serverroot throttle-lmdb]
+        ns_param datasource  throttle-lmdb
         ns_param connections 1
     }
 }
