@@ -1988,8 +1988,7 @@ Ns_LogSeverityEnabled(Ns_LogSeverity severity)
     NS_GNUC_PURE;
 
 NS_EXTERN bool
-Ns_LogSeveritySetEnabled(Ns_LogSeverity severity, bool enabled)
-    NS_GNUC_PURE;
+Ns_LogSeveritySetEnabled(Ns_LogSeverity severity, bool enabled);
 
 
 /*
