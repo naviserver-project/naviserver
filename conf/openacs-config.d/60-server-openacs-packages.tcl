@@ -110,6 +110,12 @@ ns_section ns/server/$server/acs/acs-api-browser {
     # ns_param IncludeCallingInfo true    ;# useful mostly on development instances
 }
 
+if {"nsdblmdb" in $extramodules} {
+    ns_section ns/server/$server/acs/xotcl-request-monitor {
+        ns_param checkpointpool throttle_lmdb
+    }
+}
+
 #---------------------------------------------------------------------
 # WebDAV support (optional; requires OpenACS package oacs-dav)
 #---------------------------------------------------------------------

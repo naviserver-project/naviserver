@@ -120,7 +120,8 @@ under `$homedir/data/lmdb`.
 
 Add `nsdblmdb` to `extramodules` to enable the driver, the
 `throttle_lmdb` pool in `ns_db`, and LMDB checkpoints in a request
-monitor that supports `checkpointpool`:
+monitor that reads `checkpointpool` from
+`ns/server/$server/acs/xotcl-request-monitor`:
 
 ```tcl
 lappend extramodules nsdblmdb

@@ -18,12 +18,6 @@ ns_section ns/server/$server/db {
     ns_param defaultpool pool1
 }
 
-if {"nsdblmdb" in $extramodules} {
-    ns_section ns/server/$server/xotcl-request-monitor {
-        ns_param checkpointpool throttle_lmdb
-    }
-}
-
 # Pools used by OpenACS's db_* API.
 ns_section ns/server/${server}/acs/database {
     ns_param database_names {main}
