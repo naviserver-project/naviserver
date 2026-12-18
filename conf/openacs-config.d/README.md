@@ -110,6 +110,28 @@ This requires `nsdbsqlite.so` to be installed in `$homedir/bin`. Enabling it
 also makes `smtp_sqlite` available through `ns_db`; OpenACS's `db_*` API
 continues to use `pool1`, `pool2`, and `pool3`.
 
+## Optional LMDB pool
+
+Build the module by including `nsdblmdb` in `ns_modules` when running
+`install-ns.sh`, or with `get-naviserver-modules.sh -m nsdblmdb -i` in
+a Docker build environment. Both helpers build the LMDB variant of
+`nsdbbdb`. Use a driver revision that supports LMDB directory names in
+the pool's `datasource`.
+
+Add `nsdblmdb` to `extramodules` to enable the driver, the
+`throttle_lmdb` pool in `ns_db`, and LMDB checkpoints in a request
+monitor that supports `checkpointpool`:
+
+```tcl
+lappend extramodules nsdblmdb
+```
+
+Set the environment directory in `ns/db/pool/throttle_lmdb` using
+`datasource`. The example uses `$serverroot/throttle-lmdb`. Create that
+directory on persistent storage, owned by the NaviServer user with
+mode `0700`. The `mapsize` in `ns/db/driver/lmdb` is the default for
+each environment. The example uses a 1 GB map.
+
 ## Notes
 
 * The fragment structure is an ordering recommendation.  Only the

@@ -7,12 +7,21 @@ ns_section ns/server/$server/modules {
 
 # Pools available through NaviServer's ns_db API.
 ns_section ns/server/$server/db {
+    set db_pools {pool1 pool2 pool3}
     if {"nsdbsqlite" in $extramodules} {
-        ns_param pools   pool1,pool2,pool3,smtp_sqlite
-    } else {
-        ns_param pools   pool1,pool2,pool3
+        lappend db_pools smtp_sqlite
     }
+    if {"nsdblmdb" in $extramodules} {
+        lappend db_pools throttle_lmdb
+    }
+    ns_param pools       [join $db_pools ,]
     ns_param defaultpool pool1
+}
+
+if {"nsdblmdb" in $extramodules} {
+    ns_section ns/server/$server/xotcl-request-monitor {
+        ns_param checkpointpool throttle_lmdb
+    }
 }
 
 # Pools used by OpenACS's db_* API.
