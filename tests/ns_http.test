@@ -2419,14 +2419,19 @@ testConstraint ssl [ns_info ssl]
 test http-8.4.0b-tls {
     ns_http cancel closes an in-flight TLS request on fresh and reused connections
 } -constraints {ssl serverListen} -setup {
+    nsv_set http_cancel_tls completed 0
     set base [ns_config test tls_listenurl]
     ns_register_proc GET /http-cancel-tls-ready {
         ns_return 200 text/plain [ns_conn peerport]
     }
     ns_register_proc GET /http-cancel-tls-slow {
         nsv_set http_cancel_tls peerport [ns_conn peerport]
-        ns_sleep 1s
-        ns_return 200 text/plain OK
+        try {
+            ns_sleep 1s
+            ns_return 200 text/plain OK
+        } finally {
+            nsv_incr http_cancel_tls completed
+        }
     }
 } -body {
     set result {}
@@ -2448,9 +2453,23 @@ test http-8.4.0b-tls {
     }
     lappend result [dict get [ns_http run -insecure $base/http-cancel-tls-ready] status]
 } -cleanup {
+    # Cancelling the client does not interrupt the server's Tcl handler.
+    # Wait for it before later tests inspect an otherwise idle server.
+    set deadline [expr {[clock milliseconds] + 5000}]
+    while {1} {
+        set active 0
+        foreach connection [ns_server active] {
+            if {[lindex $connection 4] eq "/http-cancel-tls-slow"} {set active 1}
+        }
+        if {[nsv_get http_cancel_tls completed] >= 2 && !$active} {break}
+        if {[clock milliseconds] >= $deadline} {break}
+        ns_sleep 10ms
+    }
+    set completed [nsv_get http_cancel_tls completed]
     ns_unregister_op GET /http-cancel-tls-ready
     ns_unregister_op GET /http-cancel-tls-slow
     nsv_unset -nocomplain http_cancel_tls
+    if {$completed != 2 || $active} {error "cancelled TLS handlers did not finish"}
 } -result {1 {} 1 1 {} 1 1 200}
 
 
