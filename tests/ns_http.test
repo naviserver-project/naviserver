@@ -2364,10 +2364,11 @@ test directory-traversal-1.4 {
 } -result {1 1}
 
 
+testConstraint ssl [ns_info ssl]
 test http-8.4.0b-tls {
-    ns_http cancel closes an in-flight TLS request on fresh and reused connections
+    ns_http cancel closes an in-flight TLS request on a fresh connection
 } -constraints {ssl serverListen} -setup {
-    set base [ns_config test tls_listenurl]
+    set base [string map {http: https:} [ns_config test tls_listenurl]]
     ns_register_proc GET /http-cancel-tls-ready {
         ns_return 200 text/plain [ns_conn peerport]
     }
@@ -2380,10 +2381,10 @@ test http-8.4.0b-tls {
     set result {}
     foreach reuse {0} {
         if {$reuse} {
-            set primed [ns_http run -insecure $base/http-cancel-tls-ready]
+            set primed [ns_http run -verify false $base/http-cancel-tls-ready]
         }
         nsv_set http_cancel_tls peerport 0
-        set request [ns_http queue -insecure -timeout 5s $base/http-cancel-tls-slow]
+        set request [ns_http queue -verify false -timeout 5s $base/http-cancel-tls-slow]
         for {set i 0} {$i < 100 && ![nsv_get http_cancel_tls peerport]} {incr i} {
             ns_sleep 10ms
         }
@@ -2394,7 +2395,7 @@ test http-8.4.0b-tls {
         }
         lappend result [catch {ns_http wait $request}]
     }
-    lappend result [dict get [ns_http run -insecure $base/http-cancel-tls-ready] status]
+    lappend result [dict get [ns_http run -verify false $base/http-cancel-tls-ready] status]
 } -cleanup {
     ns_unregister_op GET /http-cancel-tls-ready
     ns_unregister_op GET /http-cancel-tls-slow
