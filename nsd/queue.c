@@ -2207,18 +2207,26 @@ WakeupConnThreads(ConnPool *poolPtr) {
 
     NS_NONNULL_ASSERT(poolPtr != NULL);
 
-    Ns_MutexLock(&poolPtr->tqueue.lock);
     for (i = 0; i < poolPtr->threads.max; i++) {
         ConnThreadArg *argPtr = &poolPtr->tqueue.args[i];
+        bool idle;
 
-        if (argPtr->state == connThread_idle) {
-            assert(argPtr->connPtr == NULL);
+        /*
+         * Slots live for the lifetime of the pool. Snapshot state under
+         * its existing mutex, then release it before waiting for a worker.
+         * Idle callbacks can acquire tqueue.lock while holding argPtr->lock.
+         * Shutdown is already published; a later transition needs at most
+         * a harmless spurious wakeup.
+         */
+        Ns_MutexLock(&poolPtr->tqueue.lock);
+        idle = (argPtr->state == connThread_idle);
+        Ns_MutexUnlock(&poolPtr->tqueue.lock);
+        if (idle) {
             Ns_MutexLock(&argPtr->lock);
             Ns_CondSignal(&argPtr->cond);
             Ns_MutexUnlock(&argPtr->lock);
         }
     }
-    Ns_MutexUnlock(&poolPtr->tqueue.lock);
 }
 
 
