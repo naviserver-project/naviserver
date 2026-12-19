@@ -2415,6 +2415,7 @@ test http-8.4.0b {
 } -result {OK NS_TIMEOUT OK}
 
 
+testConstraint ssl [ns_info ssl]
 test http-8.4.0b-tls {
     ns_http cancel closes an in-flight TLS request on fresh and reused connections
 } -constraints {ssl serverListen} -setup {
