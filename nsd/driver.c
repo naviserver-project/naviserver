@@ -1078,6 +1078,10 @@ void NsDriverMapVirtualServers(void)
                      * without the port.
                      */
                     if (providedPort == drvPtr->defport) {
+                        if (writableHost[0] == '[') {
+                            writableHost[portStart - writableHost - 2] = ']';
+                            hostName = writableHost;
+                        }
                         ServerMapEntryAdd(dsPtr, hostName, servPtr, drvPtr, ctx,
                                           (bool)STREQ(defserver, server));
                     }

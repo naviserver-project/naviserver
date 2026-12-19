@@ -335,6 +335,16 @@ test ns_server-3.4 {
 } -result {200 2}
 
 
+testConstraint publishedHostMapping [expr {[ns_config test listenport]>0 && [ns_config test listenport]!=80}]
+test ns_server-hosts-published-ipv6 {published default port routes a bracketed alias on a different listening port} \
+    -constraints publishedHostMapping -body {
+    set result {}
+    foreach host {{[2001:db8::80]}} {
+        lappend result [nstest::http -getbody 1 -setheaders [list host $host] GET /published-host-probe]
+    }
+    set result
+} -result {{200 testvhost2}}
+
 cleanupTests
 
 # Local variables:
