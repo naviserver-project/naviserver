@@ -602,6 +602,15 @@ test ns_server-3.4 {
 } -result {200 2}
 
 
+testConstraint publishedHostMapping [expr {[ns_config test listenport]>0 && [ns_config test listenport]!=80}]
+test ns_server-hosts-published-ipv6 {published default port adds a bracketed alias on a different listening port} \
+    -constraints publishedHostMapping -body {
+    set hosts [ns_server -server testvhost2 hosts]
+    list [expr {{[2001:db8::80]:80} in $hosts}] [expr {{[2001:db8::80]} in $hosts}] \
+        [expr {{2001:db8::80} in $hosts}] [expr {{[2001:db8::81]:18081} in $hosts}] \
+        [expr {{[2001:db8::81]} in $hosts}]
+} -result {1 1 0 1 0}
+
 cleanupTests
 
 # Local variables:
