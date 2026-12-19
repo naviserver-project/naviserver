@@ -1161,6 +1161,7 @@ typedef struct _NsHttpChunk {
 #define NS_HTTP_FLAG_CHUNKED_END   (1u<<3)
 #define NS_HTTP_FLAG_BINARY        (1u<<4)
 #define NS_HTTP_FLAG_EMPTY         (1u<<5)
+#define NS_HTTP_CANCELLED          (1u<<6)
 
 #define NS_HTTP_FLAG_GUNZIP (NS_HTTP_FLAG_DECOMPRESS|NS_HTTP_FLAG_GZIP_ENCODING)
 

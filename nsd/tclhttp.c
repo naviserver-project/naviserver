@@ -3526,7 +3526,9 @@ HttpClose(
     }
 #ifdef HAVE_OPENSSL_EVP_H
     if (httpPtr->ssl != NULL) {
-        SSL_shutdown(httpPtr->ssl);
+        if ((httpPtr->flags & NS_HTTP_CANCELLED) == 0u) {
+            SSL_shutdown(httpPtr->ssl);
+        }
         SSL_free(httpPtr->ssl);
     }
     if (httpPtr->ctx != NULL) {
@@ -3610,6 +3612,7 @@ HttpCancel(
 
     (void) Ns_TaskCancel(httpPtr->task);
     Ns_TaskWaitCompleted(httpPtr->task);
+    httpPtr->flags |= NS_HTTP_CANCELLED;
 }
 
 
