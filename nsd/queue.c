@@ -599,16 +599,13 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
         sockPtr->location             = NULL;
 
         /*
-         * Try to get an entry from the connection thread queue,
-         * and dequeue it when possible.
+         * Serialize idle-worker selection and publication of queued work
+         * with workers checking the queue before becoming idle.
          */
+        Ns_MutexLock(&poolPtr->tqueue.lock);
         if (poolPtr->tqueue.nextPtr != NULL) {
-            Ns_MutexLock(&poolPtr->tqueue.lock);
-            if (poolPtr->tqueue.nextPtr != NULL) {
-                argPtr = poolPtr->tqueue.nextPtr;
-                poolPtr->tqueue.nextPtr = argPtr->nextPtr;
-            }
-            Ns_MutexUnlock(&poolPtr->tqueue.lock);
+            argPtr = poolPtr->tqueue.nextPtr;
+            poolPtr->tqueue.nextPtr = argPtr->nextPtr;
         }
 
         if (argPtr != NULL) {
@@ -620,6 +617,7 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
 
             assert(argPtr->state == connThread_idle);
             argPtr->connPtr = connPtr;
+            Ns_MutexUnlock(&poolPtr->tqueue.lock);
 
             Ns_MutexLock(&poolPtr->wqueue.lock);
             Ns_MutexLock(&poolPtr->threads.lock);
@@ -640,6 +638,7 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
             }
             poolPtr->wqueue.wait.lastPtr = connPtr;
             poolPtr->wqueue.wait.num ++;
+            Ns_MutexUnlock(&poolPtr->tqueue.lock);
             Ns_MutexLock(&poolPtr->threads.lock);
             poolPtr->stats.queued++;
             create = neededAdditionalConnectionThreads(poolPtr);
@@ -2221,28 +2220,23 @@ NsConnThread(void *arg)
         assert(argPtr->connPtr == NULL);
         assert(argPtr->state == connThread_ready);
 
+        Ns_MutexLock(tqueueLockPtr);
+        connPtr = NULL;
+        Ns_MutexLock(wqueueLockPtr);
         if (poolPtr->wqueue.wait.firstPtr != NULL) {
-            connPtr = NULL;
-            Ns_MutexLock(wqueueLockPtr);
-            if (poolPtr->wqueue.wait.firstPtr != NULL) {
-                /*
-                 * There are waiting requests.  Pull the first connection of
-                 * the waiting list and assign it to the ConnThreadArg.
-                 */
-                connPtr = poolPtr->wqueue.wait.firstPtr;
-                poolPtr->wqueue.wait.firstPtr = connPtr->nextPtr;
-                if (poolPtr->wqueue.wait.lastPtr == connPtr) {
-                    poolPtr->wqueue.wait.lastPtr = NULL;
-                }
-                connPtr->nextPtr = NULL;
-                poolPtr->wqueue.wait.num --;
+            connPtr = poolPtr->wqueue.wait.firstPtr;
+            poolPtr->wqueue.wait.firstPtr = connPtr->nextPtr;
+            if (poolPtr->wqueue.wait.lastPtr == connPtr) {
+                poolPtr->wqueue.wait.lastPtr = NULL;
             }
-            Ns_MutexUnlock(wqueueLockPtr);
-
-            argPtr->connPtr = connPtr;
-            fromQueue = NS_TRUE;
-        } else {
-            fromQueue = NS_FALSE;
+            connPtr->nextPtr = NULL;
+            poolPtr->wqueue.wait.num--;
+        }
+        Ns_MutexUnlock(wqueueLockPtr);
+        argPtr->connPtr = connPtr;
+        fromQueue = (connPtr != NULL);
+        if (fromQueue) {
+            Ns_MutexUnlock(tqueueLockPtr);
         }
 
         if (argPtr->connPtr == NULL) {
@@ -2254,7 +2248,7 @@ NsConnThread(void *arg)
             poolPtr->threads.idle ++;
             Ns_MutexUnlock(threadsLockPtr);
 
-            Ns_MutexLock(tqueueLockPtr);
+            /* tqueueLockPtr is held from the queued-work check. */
             argPtr->state = connThread_idle;
             /*
              * We put an entry into the thread queue. However, we must
