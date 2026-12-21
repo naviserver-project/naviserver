@@ -967,11 +967,11 @@ ns_runonce {
     # the following key/value pair in the "load" store:
     #
     #  --- key ----              --- value ---
-    #  <path_of_loaded_image>    <name_of_the_init_proc>
+    #  <path_of_loaded_image>    {<package_prefix> <load_options>}
     #
-    # We normally need only the name_of_the_init_proc for
-    # being able to load the package in other interpreters,
-    # but we store the path to the image file as well.
+    # Keep the filename so replay can reopen a library after the last
+    # interpreter using it has been deleted. Load options are needed
+    # when reopening the file; [info loaded] does not report them.
     #
 
     nstrace::addtrace load {cmdline code args} {
@@ -983,8 +983,29 @@ ns_runonce {
             }
             return
         }
-        set image [lindex $cmdline 1]
-        set iproc [lindex $cmdline 2]
+        set index 1
+        set options {}
+        if {[package vcompare [info tclversion] 8.6] >= 0} {
+            # A successful [load] has already validated its options, which
+            # can be abbreviated. With only one operand, it is the filename.
+            set last [expr {[llength $cmdline] - 1}]
+            while {$index < $last && [string index [lindex $cmdline $index] 0] eq "-"} {
+                set option [lindex $cmdline $index]
+                incr index
+                lappend options $option
+                if {$option eq "--"} {
+                    break
+                }
+            }
+        }
+        set image [lindex $cmdline $index]
+        # Empty names only attach an already known package. [info loaded]
+        # has the real filename for dynamic packages and the empty one for
+        # static packages. A later attachment does not change load options.
+        if {$image eq {} || [nstrace::getentry load $image] ne {}} {
+            return
+        }
+        set iproc [lindex $cmdline [expr {$index + 1}]]
         if {$iproc eq {}} {
             foreach pkg [info loaded] {
                 if {[lindex $pkg 0] eq $image} {
@@ -992,24 +1013,35 @@ ns_runonce {
                 }
             }
         }
-        nstrace::addentry load $image $iproc
+        # Do not keep the optional target interpreter: replay runs in
+        # the interpreter being initialized.
+        nstrace::addentry load $image [list $iproc $options]
     }
 
     nstrace::addscript load {
-        append script \n
-        # Load all traced packages
-        foreach image [nstrace::getentries load] {
-            set iproc [nstrace::getentry load $image]
-            append script "load {} [list $iproc]" \n
+        set script \n
+        # Tcl reports loaded libraries newest first. Replay older ones
+        # first so an extension can depend on symbols from an earlier load.
+        set packages [lreverse [info loaded]]
+        foreach pkg $packages {
+            set image [lindex $pkg 0]
             set loaded($image) 1
         }
-        # Load all the rest missed by tracing
-        foreach pkg [info loaded] {
-            set image [lindex $pkg 0]
+        # A library saved in a previous epoch may already be unloaded.
+        # Keep its recorded load in the new blueprint too.
+        foreach image [nstrace::getentries load] {
             if {![info exists loaded($image)]} {
-                set iproc [lindex $pkg 1]
-                append script "load {} [list $iproc]" \n
+                lappend packages [list $image [lindex [nstrace::getentry load $image] 0]]
             }
+        }
+        set hasOptions [expr {[package vcompare [info tclversion] 8.6] >= 0}]
+        foreach pkg $packages {
+            lassign $pkg image iproc
+            set options [lindex [nstrace::getentry load $image] 1]
+            if {$hasOptions && [string index $image 0] eq "-" && "--" ni $options} {
+                lappend options --
+            }
+            append script [list load {*}$options $image $iproc] \n
         }
         return $script
     }
