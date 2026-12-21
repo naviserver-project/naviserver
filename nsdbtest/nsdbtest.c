@@ -20,6 +20,24 @@ NS_EXTERN const int Ns_ModuleVersion;
 NS_EXPORT const int Ns_ModuleVersion = 1;
 
 NS_EXPORT NsDb_DriverInitProc Ns_DbDriverInit;
+NS_EXPORT int Nsdbtest_Init(Tcl_Interp *interp) NS_GNUC_NONNULL(1);
+NS_EXPORT int Nsdbtest_Unload(Tcl_Interp *interp, int flags) NS_GNUC_NONNULL(1);
+
+/*
+ * Tcl load/unload entry points for the nstrace regression tests. The
+ * fixture registers only a package; there is no native state to clean up.
+ */
+NS_EXPORT int
+Nsdbtest_Init(Tcl_Interp *interp)
+{
+    return Tcl_PkgProvide(interp, "nsdbtest", "1.0");
+}
+
+NS_EXPORT int
+Nsdbtest_Unload(Tcl_Interp *UNUSED(interp), int UNUSED(flags))
+{
+    return TCL_OK;
+}
 
 /*
  * Local functions defined in this file.

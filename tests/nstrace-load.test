@@ -1,0 +1,92 @@
+# -*- Tcl -*-
+
+package require tcltest 2.2
+namespace import -force ::tcltest::*
+::tcltest::configure {*}$argv
+
+set nstraceLoadLibrary [ns_config ns/db/drivers nsdbtest]
+testConstraint nstraceLoadFixture [expr {[file isfile $nstraceLoadLibrary]
+                                           && [info commands ::nstrace::script::_load] ne {}}]
+testConstraint nstraceLoadOptions [expr {[package vcompare [info tclversion] 8.6] >= 0}]
+
+# Select this fixture's load command from the generated blueprint. Other
+# libraries used by the test server need not be initialized in the child.
+proc nstraceLoadFixtureCommand {} {
+    set commands {}
+    foreach line [split [::nstrace::script::_load] \n] {
+        if {[lindex $line end] eq "Nsdbtest"} {
+            lappend commands $line
+        }
+    }
+    if {[llength $commands] != 1} {
+        error "expected one Nsdbtest load in the blueprint: $commands"
+    }
+    return [lindex $commands 0]
+}
+
+test nstrace-load-1.1 {replay reopens an untraced library by filename} \
+    -constraints nstraceLoadFixture -setup {
+    set dir [makeDirectory {nstrace load untraced}]
+    set image [file join $dir [file tail $nstraceLoadLibrary]]
+    file copy -force $nstraceLoadLibrary $image
+    set startup [interp create]
+    set fresh [interp create]
+} -body {
+    load $image Nsdbtest $startup
+    set command [nstraceLoadFixtureCommand]
+    # Tcl 9 can unload the library when its last interpreter is deleted.
+    # Tcl 8 requires an explicit unload to exercise the same replay path.
+    if {[package vcompare [info tclversion] 9] < 0} {
+        unload $image Nsdbtest $startup
+    }
+    interp delete $startup
+    interp eval $fresh $command
+    list [expr {[lindex $command end-1] eq $image}] \
+        [interp eval $fresh {package present nsdbtest}]
+} -cleanup {
+    foreach name {startup fresh} {
+        if {[info exists $name] && [interp exists [set $name]]} {
+            interp delete [set $name]
+        }
+    }
+    removeDirectory {nstrace load untraced}
+} -result {1 1.0}
+
+test nstrace-load-1.2 {replay preserves load options but omits the original interpreter} \
+    -constraints {nstraceLoadFixture nstraceLoadOptions} -setup {
+    set dir [makeDirectory {nstrace load traced}]
+    set image [file join $dir [file tail $nstraceLoadLibrary]]
+    file copy -force $nstraceLoadLibrary $image
+    set startup [interp create]
+    set fresh [interp create]
+} -body {
+    trace add execution ::load leave ::nstrace::trace::_load
+    load -g -lazy -- $image {} $startup
+    # An attachment with no options must not erase the first load's flags.
+    load $image Nsdbtest $startup
+    trace remove execution ::load leave ::nstrace::trace::_load
+    set command [nstraceLoadFixtureCommand]
+    if {[package vcompare [info tclversion] 9] < 0} {
+        unload $image Nsdbtest $startup
+    }
+    interp delete $startup
+    set replay [nstraceLoadFixtureCommand]
+    interp eval $fresh $replay
+    list [expr {$command eq [list load -g -lazy -- $image Nsdbtest]}] \
+        [expr {$command eq $replay}] \
+        [interp eval $fresh {package present nsdbtest}]
+} -cleanup {
+    trace remove execution ::load leave ::nstrace::trace::_load
+    if {[info exists image]} {
+        ::nstrace::delentry load $image
+    }
+    foreach name {startup fresh} {
+        if {[info exists $name] && [interp exists [set $name]]} {
+            interp delete [set $name]
+        }
+    }
+    removeDirectory {nstrace load traced}
+} -result {1 1 1.0}
+
+rename nstraceLoadFixtureCommand {}
+cleanupTests
