@@ -1,4 +1,99 @@
 =======================================
+NaviServer 5.0.8, unreleased
+=======================================
+
+ Changes relative to NaviServer 5.0.7:
+ 33 files changed, 1095 insertions(+), 182 deletions(-)
+
+Security Fixes:
+---------------
+
+ - TLS listeners: Limit server-side TLS handshakes to 60 seconds so
+   clients that do not complete a handshake cannot hold a connection
+   thread indefinitely. Clean up failed and timed-out handshakes.
+   (commit a06096bb8)
+
+
+Bug Fixes:
+----------
+
+ - Connection pools: Synchronize request handoff with worker idle
+   transitions so queued requests are not left waiting while a worker
+   becomes idle. (commit 583506c31)
+
+ - Shutdown: Avoid a lock inversion when waking idle connection
+   threads whose idle callbacks access the connection pool. This
+   prevents a shutdown deadlock. (commit 66318f668)
+
+ - ns_http: Skip TLS shutdown when cancelling an HTTPS request and
+   close the connection directly. Release reused connections once and
+   keep cancelled connections out of the keep-alive pool.
+   (commit 4d6163eb6)
+
+ - Logging: Prevent recursive Tcl log callbacks from exhausting the
+   stack, including during interpreter initialization on Tcl 8.5.
+   (commit 5dbec06f6)
+
+ - Log filters: Coordinate concurrent removal with active callbacks,
+   defer reclamation until filters are no longer in use, and run
+   cleanup callbacks outside the registry mutex. Support removal from
+   callbacks without deadlocking. (commit 81fea6fee)
+
+ - Interpreter updates: Reserve update slots under the update mutex
+   so concurrent workers respect the configured update limit.
+   (commit a10134acb)
+
+ - Virtual hosts: Preserve brackets around IPv6 addresses when
+   registering default-port Host aliases. (commit 115631b2f)
+
+ - Query parsing: Preserve decoding failures in parameter names and
+   values even when later fields decode successfully. This allows
+   fallback decoding or error reporting instead of silently accepting
+   a partially decoded query. Guard the ADP debugger against a failed
+   query parse. (commit 6b97ebe0a)
+
+ - Tcl 9 interpreter blueprints: Record shared-library filenames so
+   extensions can be reloaded after the last interpreter using them
+   is deleted. Preserve load options and static-package handling, and
+   load extensions into the interpreter being initialized rather than
+   the original target interpreter. This prevents a failed load from
+   interrupting blueprint replay and leaving worker interpreters
+   without their procedures. (commit 8fd84b112; issue #53)
+   Many thanks to John Buckman for the report.
+
+ - C API: Remove the incorrect pure attribute from the declaration
+   of Ns_LogSeveritySetEnabled, which changes logging state.
+   (commit b92a6a0b4)
+
+ - String parsing: Correct pointer qualifiers for mutable buffers
+   and read-only search results. Parse header keys, time prefixes,
+   and CGI mapping prefixes from copies instead of modifying const
+   inputs. This resolves qualifier-discard warnings with newer
+   string-search declarations. (commit 8189606d1)
+
+
+Build and Tests:
+----------------
+
+ - Add regression coverage for concurrent request handoff, shutdown
+   with idle callbacks, recursive logging and log-filter removal,
+   IPv6 Host aliases, and malformed query data.
+
+ - Adapt HTTPS cancellation coverage to the 5.0 client API and wait
+   for server handlers to finish during test cleanup so later
+   active-connection tests are not affected.
+   (commits 34a295583, b4444f7ba)
+
+ - Test shared-library replay after unloading, including load options.
+   Match fixture copies by filename so libraries with the same package
+   prefix do not interfere with each other. (commit 5963f4e7e)
+
+ - Match numeric connection-channel handles instead of assuming fixed
+   IDs. Earlier tests may allocate and close channels before the
+   ns_connchan detach tests run. (commit 32add1556)
+
+
+=======================================
 NaviServer 5.0.7, released 2026-11-16
 =======================================
 
