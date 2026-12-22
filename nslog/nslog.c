@@ -386,18 +386,17 @@ ParseExtendedHeaders(Log *logPtr, const char *str)
 
                 for (i = 0; i < argc; i++) {
                     const char *fieldName = argv[i];
-                    char       *suffix = strchr(fieldName, ':');
+                    const char *suffix = strchr(fieldName, ':');
 
                     if (suffix != NULL) {
-                        *suffix = '\0';
                         suffix ++;
                         if (strncmp(fieldName, "request", 3) == 0) {
                             Tcl_DStringAppendElement(&requestHeaderFields, suffix);
                         } else if (strncmp(fieldName, "response", 3) == 0) {
                             Tcl_DStringAppendElement(&responseHeaderFields, suffix);
                         } else {
-                            Ns_Log(Error, "nslog: ignore invalid entry prefix '%s' in extendedHeaders parameter",
-                                   fieldName);
+                            Ns_Log(Error, "nslog: ignore invalid entry prefix '%.*s' in extendedHeaders parameter",
+                                   (int)(suffix - fieldName - 1), fieldName);
                         }
                     } else {
                         /*

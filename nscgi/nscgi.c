@@ -547,8 +547,9 @@ CgiInit(Cgi *cgiPtr, const Map *mapPtr, const Ns_Conn *conn)
     if (modPtr->interps != NULL
         && (s = strrchr(cgiPtr->path, INTCHAR('.'))) != NULL
         && (cgiPtr->interp = Ns_SetIGet(modPtr->interps, s)) != NULL) {
-        cgiPtr->interp = Ns_DStringAppend(CgiDs(cgiPtr), cgiPtr->interp);
-        s = strchr(cgiPtr->interp, INTCHAR('('));
+        s = Ns_DStringAppend(CgiDs(cgiPtr), cgiPtr->interp);
+        cgiPtr->interp = s;
+        s = strchr(s, INTCHAR('('));
         if (s != NULL) {
             *s++ = '\0';
             e = strchr(s, INTCHAR(')'));

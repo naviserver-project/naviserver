@@ -666,8 +666,7 @@ NsTclHrefsObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, int objc, Tc
         result = TCL_ERROR;
 
     } else {
-        char       *s, *e;
-        const char *p;
+        char       *s, *e, *p;
         Tcl_Obj    *listObj = Tcl_NewListObj(0, NULL);
 
         p = htmlString;

@@ -593,7 +593,7 @@ SetUrl(Ns_Request *request, char *url)
 {
     Tcl_DString  ds1, ds2;
     char        *p;
-    const char  *encodedPath;
+    char        *encodedPath;
     Tcl_Encoding encoding;
 
     NS_NONNULL_ASSERT(request != NULL);
@@ -754,7 +754,7 @@ Ns_ParseHeader(Ns_Set *set, const char *line, const char *prefix, Ns_HeaderCaseD
             }
         }
     } else {
-        char *sep;
+        const char *sep;
         Tcl_DString ds, *dsPtr = &ds;
 
         if (prefix != NULL) {
@@ -775,11 +775,18 @@ Ns_ParseHeader(Ns_Set *set, const char *line, const char *prefix, Ns_HeaderCaseD
             const char *value;
             char       *key;
 
-            *sep = '\0';
             for (value = sep + 1; (*value != '\0') && CHARTYPE(space, *value) != 0; value++) {
                 ;
             }
-            idx = Ns_SetPutSz(set, line, sep-line, value, -1);
+            /* ns_strncopy in this branch copies the terminator too. */
+            {
+                Tcl_DString keyDs;
+
+                Tcl_DStringInit(&keyDs);
+                Tcl_DStringAppend(&keyDs, line, (int)(sep - line));
+                idx = Ns_SetPutSz(set, keyDs.string, keyDs.length, value, -1);
+                Tcl_DStringFree(&keyDs);
+            }
             key = Ns_SetKey(set, idx);
             if (disp == ToLower) {
                 while (*key != '\0') {
@@ -796,7 +803,6 @@ Ns_ParseHeader(Ns_Set *set, const char *line, const char *prefix, Ns_HeaderCaseD
                     ++key;
                 }
             }
-            *sep = ':';
         }
 
         if (prefix != NULL) {

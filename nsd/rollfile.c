@@ -105,7 +105,7 @@ Ns_RollFile(const char *fileName, int max)
         err = Exists(first);
 
         if (err > 0) {
-            const char  *next;
+            char        *next;
             unsigned int num = 0;
 
             next = ns_strdup(first);
@@ -137,7 +137,7 @@ Ns_RollFile(const char *fileName, int max)
                 snprintf(dot, 4u, "%03u", MIN(num + 1u, 999u));
                 err = Rename(first, next);
             }
-            ns_free((char *)next);
+            ns_free(next);
         }
 
         if (err == 0) {
