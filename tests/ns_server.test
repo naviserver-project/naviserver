@@ -418,9 +418,10 @@ test ns_server-2.8 {register filter and query} -setup {
     ns_server filters
 } -match glob -result {*{GET /ns_server-2.8 preauth ns:tclfilter _filter_do_nothing}*}
 
-test ns_server-2.9 {basic operation} -body {
-    expr {[llength [ns_server traces]] == 1}
-} -result 1
+test ns_server-2.9 {traces includes the access-log callback} -body {
+    set entry [lsearch -exact -inline -index 1 [ns_server traces] nslog:conntrace]
+    lrange $entry 0 1
+} -result {trace nslog:conntrace}
 
 test ns_server-2.10 {basic operation} -body {
     expr {[llength [ns_server requestprocs]]>1}
