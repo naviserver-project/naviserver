@@ -2841,10 +2841,21 @@ Ns_SSLRecvBufs2(SSL *sslPtr, struct iovec *bufs, int UNUSED(nbufs),
          * "notices" in the system log file.
          */
         if (sslERRcode != 0u) {
-            char errorContext[64];
+            char           errorContext[64];
+            int            socketError = 0;
+            Ns_LogSeverity severity = Notice;
+
+            if (Ns_ErrorCodeGetErrno(sslERRcode, &socketError) && socketError != 0) {
+                if (socketError == EPIPE || socketError == NS_ECONNRESET
+                    || socketError == NS_ECONNABORTED) {
+                    severity = Ns_LogRequestDebug;
+                } else if (SSL_is_server(sslPtr) != 0) {
+                    severity = Warning;
+                }
+            }
 
             snprintf(errorContext, sizeof(errorContext), "SSL_read(%d)", sock);
-            DrainErrorStack(Notice, errorContext, sslERRcode);
+            DrainErrorStack(severity, errorContext, sslERRcode);
         }
 
         SSL_set_shutdown(sslPtr, SSL_RECEIVED_SHUTDOWN);

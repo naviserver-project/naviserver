@@ -25,6 +25,7 @@
 #endif
 
 #include "ns.h"
+#include "../nsd/nsd.h"
 
 NS_EXTERN const int Ns_ModuleVersion;
 NS_EXPORT const int Ns_ModuleVersion = 1;
@@ -327,6 +328,7 @@ Recv(Ns_Sock *sock, struct iovec *bufs, int nbufs,
     unsigned long      sslERRcode = 0u;
 
     nRead = Ns_SSLRecvBufs2(sslCtx->ssl, bufs, nbufs, &sockState, &sslERRcode);
+    ((Sock *)sock)->recvErrorReported = (nRead < 0 && sslERRcode != 0u);
 
     /*
      * Verify client certificate, driver may require valid cert
