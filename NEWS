@@ -1,4 +1,82 @@
 =======================================
+NaviServer 4.99.36, unreleased
+=======================================
+
+ Changes relative to NaviServer 4.99.35:
+ 21 files changed, 1171 insertions(+), 195 deletions(-)
+
+Security Fixes:
+---------------
+
+ - TLS listeners: Limit server-side TLS handshakes to 60 seconds so
+   clients that do not complete a handshake cannot hold a connection
+   thread indefinitely. Clean up failed and timed-out handshakes.
+   (commit 866cdf933)
+
+
+Bug Fixes:
+----------
+
+ - Connection pools: Synchronize request handoff with worker idle
+   transitions so queued requests are not left waiting while a worker
+   becomes idle. (commit dda4970ef)
+
+ - Shutdown: Avoid a lock inversion when waking idle connection
+   threads whose idle callbacks access the connection pool. This
+   prevents a shutdown deadlock. (commit fce369576)
+
+ - ns_http: Skip TLS shutdown when cancelling an HTTPS request and
+   close the connection directly. This avoids waiting for the peer
+   during cancellation. Adapt the fix to the 4.99 HTTP client, which
+   has no persistent connection pool. (commit b6d380f33)
+
+ - Logging: Prevent recursive Tcl log callbacks from exhausting the
+   stack, including during interpreter initialization on Tcl 8.5.
+   (commit d1223ead1)
+
+ - Log filters: Coordinate concurrent removal with active callbacks,
+   defer reclamation until filters are no longer in use, and run
+   cleanup callbacks outside the registry mutex. Support removal from
+   callbacks without deadlocking. (commit 206406092)
+
+ - Interpreter updates: Reserve update slots under the update mutex
+   so concurrent workers respect the configured update limit.
+   (commit 2a337f207)
+
+ - Virtual hosts: Preserve brackets around IPv6 addresses when
+   registering default-port Host aliases. (commit 822244a88)
+
+ - Query parsing: Preserve decoding failures in parameter names and
+   values even when later fields decode successfully. This allows
+   fallback decoding or error reporting instead of silently accepting
+   a partially decoded query. Guard the ADP debugger against a failed
+   query parse. (commit 55487b3ea)
+
+ - ns_fseekchars: Find matches across read boundaries and return
+   consistent byte offsets despite Tcl channel buffering, encoding,
+   newline translation, and EOF characters. Preserve channel options
+   and use the Tcl channel interface for raw reads.
+   (commit 5e378a4ec)
+
+ - C API: Remove the incorrect pure attribute from the declaration
+   of Ns_LogSeveritySetEnabled, which changes logging state.
+   (commit dc08deefb)
+
+
+Build and Tests:
+----------------
+
+ - Add regression coverage for concurrent request handoff, shutdown
+   with idle callbacks, recursive logging and log-filter removal,
+   IPv6 Host aliases, malformed query data, and ns_fseekchars.
+
+ - Adapt the HTTPS cancellation regression to the 4.99 client API
+   and wait for its server handler to finish during test cleanup so
+   later active-connection tests are not affected.
+   (commits 5aca8d8ce, ecf7492ff)
+
+
+=======================================
 NaviServer 4.99.35, released 2026-11-16
 =======================================
 
