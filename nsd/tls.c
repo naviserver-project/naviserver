@@ -4209,7 +4209,8 @@ Ns_TLS_SSLAccept(Tcl_Interp *interp, NS_SOCKET sock, NS_TLS_SSL_CTX *ctx,
  *      NS_SOCK_READ, NS_SOCK_DONE, NS_SOCK_AGAIN, NS_SOCK_EXCEPTION
  *
  * Side effects:
- *      May wait for given timeout if first attempt would block.
+ *      May wait for given timeout if first attempt would block. A failed
+ *      read with a nonzero OpenSSL error code is logged here.
  *
  *----------------------------------------------------------------------
  */
@@ -4340,10 +4341,11 @@ Ns_SSLRecvBufs2(SSL *sslPtr, struct iovec *bufs, int UNUSED(nbufs),
         /*
          * Report the OpenSSL error stack. Peer disconnects are expected
          * transport failures and use request-debug severity, matching
-         * the driver's send and receive paths. Other errors retain
-         * notice severity. Preserve the failed-read result for cleanup.
+         * the driver's send and receive paths. Other server-side socket
+         * errors use Warning here instead of a second driver message.
+         * Preserve the failed-read result for cleanup.
          */
-         if (sslERRcode != 0u) {
+        if (sslERRcode != 0u) {
             struct NS_SOCKADDR_STORAGE sa;
             socklen_t                  socklen = (socklen_t)sizeof(sa);
             char                       ipString[NS_IPADDR_SIZE];
@@ -4353,11 +4355,14 @@ Ns_SSLRecvBufs2(SSL *sslPtr, struct iovec *bufs, int UNUSED(nbufs),
             Ns_LogSeverity             severity = Notice;
             const char                *sniHostname = SSL_get_servername(sslPtr, TLSEXT_NAMETYPE_host_name);
 
-            if (Ns_ErrorCodeGetErrno(sslERRcode, &socketError)
-                && (socketError == EPIPE
+            if (Ns_ErrorCodeGetErrno(sslERRcode, &socketError) && socketError != 0) {
+                if (socketError == EPIPE
                     || socketError == NS_ECONNRESET
-                    || socketError == NS_ECONNABORTED)) {
-                severity = Ns_LogRequestDebug;
+                    || socketError == NS_ECONNABORTED) {
+                    severity = Ns_LogRequestDebug;
+                } else if (SSL_is_server(sslPtr) != 0) {
+                    severity = Warning;
+                }
             }
 
             if (getpeername(sock, (struct sockaddr *)&sa, &socklen) == 0) {

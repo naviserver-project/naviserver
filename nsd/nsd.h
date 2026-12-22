@@ -658,6 +658,7 @@ typedef struct Sock {
     Ns_SockState        recvSockState;    /* Results from the last recv operation */
     int                 tfd;              /* File descriptor with request contents */
     bool                keep;             /* Keep alive handling */
+    bool                recvErrorReported; /* Receive callback logged this failure */
     ssize_t             sendRejected;     /* handling of SSL_ERROR_WANT_WRITE */
     void               *sendRejectedBase; /* for retransmitting in case of SSL_ERROR_WANT_WRITE */
     unsigned int        deliveryRefs;     /* Nr of delivery objects/threads that may invoke sendProc */
