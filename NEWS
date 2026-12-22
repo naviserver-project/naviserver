@@ -3,7 +3,7 @@ NaviServer 4.99.36, unreleased
 =======================================
 
  Changes relative to NaviServer 4.99.35:
- 21 files changed, 1171 insertions(+), 195 deletions(-)
+ 31 files changed, 1297 insertions(+), 232 deletions(-)
 
 Security Fixes:
 ---------------
