@@ -1,4 +1,116 @@
 =======================================
+NaviServer 5.1.3, unreleased
+=======================================
+
+ Changes relative to NaviServer 5.1.2:
+ 24 files changed, 1652 insertions(+), 206 deletions(-)
+
+Security Fixes:
+---------------
+
+ - TLS listeners: Limit server-side TLS handshakes to 60 seconds so
+   clients that do not complete a handshake cannot hold a connection
+   thread indefinitely. Clean up failed and timed-out handshakes.
+   (commit 9b6970a12)
+
+
+Bug Fixes:
+----------
+
+ - Connection pools: Synchronize request handoff with worker idle
+   transitions so queued requests are not left waiting while a worker
+   becomes idle. (commit 36505325a)
+
+ - Shutdown: Avoid a lock inversion when waking idle connection
+   threads whose idle callbacks access the connection pool. This
+   prevents a shutdown deadlock. (commit ca4470c0d)
+
+ - ns_http: Skip TLS shutdown when cancelling an HTTPS request and
+   close the connection directly. Release reused connections once and
+   keep cancelled connections out of the keep-alive pool.
+   (commit 0b2fcfe58)
+
+ - Logging: Prevent recursive Tcl log callbacks from exhausting the
+   stack, including during interpreter initialization on Tcl 8.5.
+   (commit 427260272)
+
+ - Log filters: Coordinate concurrent removal with active callbacks,
+   defer reclamation until filters are no longer in use, and run
+   cleanup callbacks outside the registry mutex. Support removal from
+   callbacks without deadlocking. (commit 4a355ec12)
+
+ - Interpreter updates: Reserve update slots under the update mutex
+   so concurrent workers respect the configured update limit.
+   (commit 9172614f2)
+
+ - Virtual hosts: Preserve brackets around IPv6 addresses when
+   registering default-port Host aliases. (commit 3b7e23628)
+
+ - Query parsing: Preserve decoding failures in parameter names and
+   values even when later fields decode successfully. This allows
+   fallback decoding or error reporting instead of silently accepting
+   a partially decoded query. Guard the ADP debugger against a failed
+   query parse. (commit d49e4f855)
+
+ - Tcl 9 interpreter blueprints: Record shared-library filenames so
+   extensions can be reloaded after the last interpreter using them
+   is deleted. Preserve load options and static-package handling, and
+   load extensions into the interpreter being initialized rather than
+   the original target interpreter. This prevents a failed load from
+   interrupting blueprint replay and leaving worker interpreters
+   without their procedures. (commit ab2d7348c; issue #53)
+   Many thanks to John Buckman for the report.
+
+ - C API: Remove the incorrect pure attribute from the declaration
+   of Ns_LogSeveritySetEnabled, which changes logging state.
+   (commit fd2404db8)
+
+
+HTTP/3 and QUIC:
+----------------
+
+ - Honor the driver stop flag so idle HTTP/3 drivers can shut down
+   promptly. Send GOAWAY, reject new requests, and bound draining of
+   dispatched responses and queued writes by the shutdown deadline.
+   Preserve resources still referenced by unfinished deliveries.
+   (commit e36a73c66; issue #52)
+
+ - Reserve part of the shutdown budget for connection close and poll
+   in short slices so an idle wait cannot consume the close budget.
+   (commit 2c45e4230)
+
+ - Skip stream flushing when rejecting an incomplete upload if the
+   connection has not dispatched a request or queued a response.
+   This avoids waiting for a paused client during shutdown.
+   (commit 12be0971a)
+
+ - Reschedule HTTP/3 writes when response data remains queued so
+   large downloads do not stall, including when writer threads are
+   disabled. (commit f9e268653; issue #54)
+
+
+Build and Tests:
+----------------
+
+ - Add regression coverage for concurrent request handoff, shutdown
+   with idle callbacks, recursive logging and log-filter removal,
+   IPv6 Host aliases, and malformed query data.
+
+ - Adapt HTTPS cancellation coverage to the 5.1 client API and wait
+   for server handlers to finish during test cleanup so later
+   active-connection tests are not affected.
+   (commits ca208bdb5, e5f75f55e)
+
+ - Test shared-library replay after unloading, including load options.
+   Match fixture copies by filename so libraries with the same package
+   prefix do not interfere with each other. (commit cfdc9fd1e)
+
+ - Match numeric connection-channel handles instead of assuming fixed
+   IDs. Earlier tests may allocate and close channels before the
+   ns_connchan detach tests run. (commit 8f236d9e4)
+
+
+=======================================
 NaviServer 5.1.2, released 2026-11-16
 =======================================
 
