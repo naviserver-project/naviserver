@@ -762,9 +762,9 @@ GetTimeFromString(Tcl_Interp *interp, const char *str, char separator, Ns_Time *
     /*
      * Look for the separator
      */
-    char *sep;
-    int   result = TCL_CONTINUE;
-    bool  isNegative;
+    const char *sep;
+    int         result = TCL_CONTINUE;
+    bool        isNegative;
 
     NS_NONNULL_ASSERT(str != NULL);
     NS_NONNULL_ASSERT(tPtr != NULL);
@@ -786,12 +786,14 @@ GetTimeFromString(Tcl_Interp *interp, const char *str, char separator, Ns_Time *
 
         } else {
             /*
-             * Overwrite the separator with a null-byte to make the
-             * first part null-terminated.
+             * Parse a copy of the integer part without modifying str.
              */
-            *sep = '\0';
-            result = Tcl_GetInt(interp, str, &intValue);
-            *sep = separator;
+            Tcl_DString ds;
+
+            Tcl_DStringInit(&ds);
+            Tcl_DStringAppend(&ds, str, (TCL_SIZE_T)(sep - str));
+            result = Tcl_GetInt(interp, ds.string, &intValue);
+            Tcl_DStringFree(&ds);
             if (result != TCL_OK) {
                 result = TCL_ERROR;
             } else {

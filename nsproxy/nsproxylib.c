@@ -477,8 +477,8 @@ Ns_ProxyMain(int argc, char *const*argv, Tcl_AppInitProc *init)
     Worker       proc;
     int          max;
     Tcl_DString  in, out;
-    const char  *dots, *uarg = NULL, *user;
-    char        *group = NULL, *active;
+    const char  *dots;
+    char        *uarg = NULL, *user, *group = NULL, *active;
     uint16       major, minor;
     size_t       activeSize;
 

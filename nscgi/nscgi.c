@@ -606,8 +606,9 @@ CgiInit(Cgi *cgiPtr, const Map *mapPtr, const Ns_Conn *conn)
     if (modPtr->interps != NULL
         && (s = strrchr(cgiPtr->path, INTCHAR('.'))) != NULL
         && (cgiPtr->interp = Ns_SetIGet(modPtr->interps, s)) != NULL) {
-        cgiPtr->interp = Tcl_DStringAppend(CgiDs(cgiPtr), cgiPtr->interp, TCL_INDEX_NONE);
-        s = strchr(cgiPtr->interp, INTCHAR('('));
+        s = Tcl_DStringAppend(CgiDs(cgiPtr), cgiPtr->interp, TCL_INDEX_NONE);
+        cgiPtr->interp = s;
+        s = strchr(s, INTCHAR('('));
         if (s != NULL) {
             *s++ = '\0';
             e = strchr(s, INTCHAR(')'));
@@ -1426,7 +1427,7 @@ NextWord(char *s)
 static void
 CgiRegisterFastUrl2File(const char *server, const char *url, const char *path)
 {
-    char *tailSegment;
+    const char *tailSegment;
 
     NS_NONNULL_ASSERT(server != NULL);
     NS_NONNULL_ASSERT(url != NULL);
@@ -1439,9 +1440,12 @@ CgiRegisterFastUrl2File(const char *server, const char *url, const char *path)
      * folder are mapped.
      */
     if (tailSegment != NULL && strchr(tailSegment, INTCHAR('*')) != NULL) {
-        *tailSegment = '\0';
-        Ns_RegisterFastUrl2File(server, url, path, 0u);
-        *tailSegment = '/';
+        Tcl_DString mapping;
+
+        Tcl_DStringInit(&mapping);
+        Tcl_DStringAppend(&mapping, url, (TCL_SIZE_T)(tailSegment - url));
+        Ns_RegisterFastUrl2File(server, mapping.string, path, 0u);
+        Tcl_DStringFree(&mapping);
     } else {
         Ns_RegisterFastUrl2File(server, url, path, 0u);
     }

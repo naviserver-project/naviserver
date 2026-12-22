@@ -88,7 +88,7 @@ Ns_RollFile(const char *fileName, TCL_SIZE_T max)
         err = Exists(first);
 
         if (err > 0) {
-            const char  *next;
+            char        *next;
             unsigned int num = 0;
 
             next = ns_strdup(first);
@@ -120,7 +120,7 @@ Ns_RollFile(const char *fileName, TCL_SIZE_T max)
                 snprintf(dot, 4u, "%03u", MIN(num + 1u, 999u));
                 err = Rename(first, next);
             }
-            ns_free((char *)next);
+            ns_free(next);
         }
 
         if (err == 0) {

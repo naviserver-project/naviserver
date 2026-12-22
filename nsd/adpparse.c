@@ -447,7 +447,7 @@ AdpParseTclFile(AdpCode *codePtr, const char *adp, unsigned int flags, const cha
 char*
 NsParseTagEnd(char *str)
 {
-    const char *startTagStr = str;
+    char *startTagStr = str;
     /*
      * Parse tag name
      */
