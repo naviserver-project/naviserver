@@ -391,6 +391,11 @@ ns_section ns/interps/CGIinterps {
 }
 
 ns_section "ns/server/test/modules" {
+    # Register a non-logging native trace before nslog for the fallback test.
+    set fixture [file join [ns_config test home] .. nsdbtest nsdbtest[sharedlibextension]]
+    if {[file isfile $fixture]} {
+        ns_param accesslog-trace-fixture $fixture
+    }
     ns_param   nslog           [ns_config "test" home]/../nslog/nslog[sharedlibextension]
     ns_param   nsdb            [ns_config "test" home]/../nsdb/nsdb[sharedlibextension]
     ns_param   nsproxy         [ns_config "test" home]/../nsproxy/nsproxy[sharedlibextension]
