@@ -455,6 +455,11 @@ ns_section ns/environment/legacy-interp-env {
 
 ns_section "ns/server/test/modules" {
     ns_param module-metadata tcl
+    # Register a non-logging native trace before nslog for the fallback test.
+    set fixture [file join [ns_config test home] .. nsdbtest nsdbtest[sharedlibextension]]
+    if {[file isfile $fixture]} {
+        ns_param accesslog-trace-fixture $fixture
+    }
     ns_param   nslog           [ns_config "test" home]/../nslog/nslog[sharedlibextension]
     ns_param   nsdb            [ns_config "test" home]/../nsdb/nsdb[sharedlibextension]
     if {$tcl_platform(platform) ne "windows"} {

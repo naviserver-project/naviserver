@@ -504,8 +504,10 @@ RunSelectedTraces(Ns_Conn *conn, const Trace *tracePtr, Ns_TraceProc *traceProc)
     NS_NONNULL_ASSERT(conn != NULL);
     NS_NONNULL_ASSERT(traceProc != NULL);
 
-    while (tracePtr != NULL && tracePtr->proc == traceProc) {
-        (*tracePtr->proc)(tracePtr->arg, conn);
+    while (tracePtr != NULL) {
+        if (tracePtr->proc == traceProc) {
+            (*tracePtr->proc)(tracePtr->arg, conn);
+        }
         tracePtr = tracePtr->nextPtr;
     }
 }

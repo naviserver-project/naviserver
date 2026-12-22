@@ -349,6 +349,50 @@ rename accessEscapeSetup {}
 rename accessEscapeCleanup {}
 rename accessEscapeCheck {}
 
+testConstraint accesslogTraceFixture [expr {
+    [ns_config ns/server/test/modules accesslog-trace-fixture] ne ""
+}]
+
+test ns_accesslog-fallback-1.0 {fallback access logging skips unrelated native traces} \
+    -constraints {serverListen accesslogTraceFixture} -setup {
+    set savedMaxbuffer [ns_accesslog maxbuffer]
+    ns_accesslog maxbuffer 0
+    set logfile [ns_accesslog file]
+    set offset [file size $logfile]
+    set paths {/__accesslog_fallback_ok /__accesslog_fallback_error}
+    foreach path $paths {
+        nsv_set accesslog-fallback $path 0
+    }
+} -body {
+    set statuses {}
+    foreach path $paths {
+        lappend statuses [dict get [ns_http run -timeout 5 [ns_config test listenurl]$path] status]
+    }
+    set deadline [expr {[clock milliseconds] + 5000}]
+    while {1} {
+        set f [open $logfile rb]
+        try {seek $f $offset; set bytes [read $f]} finally {close $f}
+        set counts {}
+        foreach path $paths {
+            lappend counts [regexp -all -- "\"GET $path HTTP/" $bytes]
+        }
+        if {0 ni $counts || [clock milliseconds] >= $deadline} {
+            break
+        }
+        ns_sleep 10ms
+    }
+    set traceCounts {}
+    foreach path $paths {
+        lappend traceCounts [nsv_get accesslog-fallback $path]
+    }
+    list $statuses $counts $traceCounts
+} -cleanup {
+    nsv_unset -nocomplain accesslog-fallback
+    if {[info exists savedMaxbuffer]} {
+        ns_accesslog maxbuffer $savedMaxbuffer
+    }
+} -result {{200 200} {1 1} {1 0}}
+
 cleanupTests
 
 # Local variables:

@@ -19,6 +19,7 @@
 NS_EXTERN const int Ns_ModuleVersion;
 NS_EXPORT const int Ns_ModuleVersion = 1;
 
+NS_EXPORT Ns_ModuleInitProc Ns_ModuleInit;
 NS_EXPORT NsDb_DriverInitProc Ns_DbDriverInit;
 NS_EXPORT int Nsdbtest_Init(Tcl_Interp *interp) NS_GNUC_NONNULL(1);
 NS_EXPORT int Nsdbtest_Unload(Tcl_Interp *interp, int flags) NS_GNUC_NONNULL(1);
@@ -37,6 +38,43 @@ NS_EXPORT int
 Nsdbtest_Unload(Tcl_Interp *UNUSED(interp), int UNUSED(flags))
 {
     return TCL_OK;
+}
+
+static Ns_OpProc AccessLogTestRequest;
+static Ns_TraceProc AccessLogTestTrace;
+
+/*
+ * When loaded as a server module, supply a native trace and two handlers
+ * for testing access logging with and without the normal trace chain.
+ */
+NS_EXPORT Ns_ReturnCode
+Ns_ModuleInit(const char *server, const char *UNUSED(module))
+{
+    (void)Ns_RegisterServerTrace(server, AccessLogTestTrace, NULL);
+    Ns_RegisterRequest(server, "GET", "/__accesslog_fallback_ok",
+                       AccessLogTestRequest, NULL, NULL, 0u);
+    Ns_RegisterRequest(server, "GET", "/__accesslog_fallback_error",
+                       AccessLogTestRequest, NULL, NULL, 0u);
+    return NS_OK;
+}
+
+static Ns_ReturnCode
+AccessLogTestRequest(const void *UNUSED(arg), Ns_Conn *conn)
+{
+    Ns_ReturnCode status = Ns_ConnReturnData(conn, 200, "ok", 2, "text/plain");
+
+    return STREQ(conn->request.url, "/__accesslog_fallback_error") ? NS_ERROR : status;
+}
+
+static void
+AccessLogTestTrace(void *UNUSED(arg), Ns_Conn *conn)
+{
+    const char *url = conn->request.url;
+
+    if (url != NULL && (STREQ(url, "/__accesslog_fallback_ok")
+                        || STREQ(url, "/__accesslog_fallback_error"))) {
+        (void)Ns_VarIncr(Ns_ConnServer(conn), "accesslog-fallback", url, 1);
+    }
 }
 
 /*
