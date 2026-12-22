@@ -2953,6 +2953,7 @@ NsDriverRecv(Sock *sockPtr, struct iovec *bufs, int nbufs, Ns_Time *timeoutPtr)
     NS_NONNULL_ASSERT(sockPtr != NULL);
 
     drvPtr = sockPtr->drvPtr;
+    sockPtr->recvErrorReported = NS_FALSE;
 
     if (likely(drvPtr->recvProc != NULL)) {
         result = (*drvPtr->recvProc)((Ns_Sock *) sockPtr, bufs, nbufs, timeoutPtr, 0u);
@@ -3693,19 +3694,25 @@ DriverThread(void *arg)
                         if (Ns_ErrorCodeGetErrno(sockPtr->recvErrno, &sockerrno)
                             && sockerrno != 0) {
                             drvPtr->stats.errors++;
+                            if (!sockPtr->recvErrorReported) {
+                                const bool peerAbort =
+                                    sockerrno == NS_ECONNRESET
+                                    || sockerrno == NS_ECONNABORTED
+                                    || sockerrno == EPIPE;
 
-                            Ns_Log(Warning,
-                                   "sockread returned unexpected result %s (err %s); "
-                                   "close socket (%d)",
-                                   SockStateString(s),
-                                   strerror(sockerrno),
-                                   sockPtr->sock);
+                                /*
+                                 * Match NsDriverSend(): peer disconnects are
+                                 * routine, no need to warn.
+                                 */
+                                Ns_Log(peerAbort ? Ns_LogRequestDebug : Warning,
+                                       "sockread returned unexpected result %s (err %s); "
+                                       "close socket (%d)",
+                                       SockStateString(s),
+                                       strerror(sockerrno),
+                                       sockPtr->sock);
+                            }
                         }
 
-                        /*
-                         * A non-system TLS error is already reported by the TLS receive
-                         * implementation with its OpenSSL error code.
-                         */
                         SockRelease(sockPtr, s, sockerrno);
                         break;
                     }
