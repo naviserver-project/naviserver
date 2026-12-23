@@ -483,6 +483,7 @@ typedef struct StreamCtx {
     bool         eof_seen;     /* eof detected from data, prevents re-draining */
     bool         type_consumed;
     bool         ignore_uni;
+    bool         message_error_pending; /* nghttp3 requested a reset during input */
     bool         tx_served_this_step;  /* used to avoid double submissions from the my_read_data */
     bool         response_allow_body;
     bool         response_has_non_zero_content_length;
@@ -559,7 +560,7 @@ static void        ossl_sc_exdata_free(void *parent, void *ptr, CRYPTO_EX_DATA *
 static int      quic_conn_drive_handshake(NsTLSConfig *dc, SSL *conn) NS_GNUC_NONNULL(1);
 static int      quic_conn_finish_handshake(ConnCtx *cc)  NS_GNUC_NONNULL(1);
 
-static void     quic_conn_enter_shutdown(ConnCtx *cc, const char *why) NS_GNUC_NONNULL(1);
+static void     quic_conn_enter_shutdown(ConnCtx *cc, const char *why, uint64_t errorCode) NS_GNUC_NONNULL(1);
 static bool     quic_conn_has_live_requests(ConnCtx *cc) NS_GNUC_NONNULL(1);
 static bool     quic_conn_can_be_freed(SSL *conn, uint64_t revents, ConnCtx *cc) NS_GNUC_NONNULL(1,3);
 static bool     quic_conn_set_sockaddr(SSL *ssl, struct sockaddr *saPtr, socklen_t *saLen) NS_GNUC_NONNULL(1,2,3);
@@ -611,6 +612,8 @@ static int      h3_headers_nv_append(Tcl_DString *store, nghttp3_nv **pnva, size
 static void     h3_headers_log_nv(const StreamCtx *sc, const nghttp3_nv *nva, size_t nvlen, const char *label) NS_GNUC_NONNULL(1,2);
 
 /* H3 data flow */
+static nghttp3_ssize     h3_stream_read_h3(StreamCtx *sc, const uint8_t *bytes,
+                                           size_t length, int fin) NS_GNUC_NONNULL(1);
 static H3FeedResultCode  h3_stream_feed_pending(StreamCtx *sc, uint64_t sid) NS_GNUC_NONNULL(1);
 static H3DrainResultCode h3_stream_read_into_hold(StreamCtx *sc, SSL *stream) NS_GNUC_NONNULL(1,2);
 static void              h3_stream_advance_and_trim(StreamCtx *sc, int64_t sid, uint8_t *base, size_t nbytes, bool fin_accepted)
@@ -637,6 +640,11 @@ static bool              h3_response_allows_body(int status, const char *method)
 static const char *      H3DrainResultCode_str(H3DrainResultCode dr);
 static const char *      H3FeedResultCode_str(H3FeedResultCode fr);
 static const char *      H3StreamKind_str(H3StreamKind kind);
+
+/* H3 / nghttp3 stream callbacks */
+static int               on_reset_stream(nghttp3_conn *UNUSED(conn), int64_t stream_id,
+                                          uint64_t app_error_code, void *conn_user_data,
+                                          void *stream_user_data) NS_GNUC_NONNULL(4);
 
 /* H3 / nghttp3 allocator hooks */
 static void *            h3_malloc_cb(size_t size, void *UNUSED(user_data));
@@ -1693,36 +1701,32 @@ QuicMemStatsStreamFreeCall(const StreamCtx *sc)
  *
  * quic_conn_enter_shutdown --
  *
- *      Perform an orderly teardown of a QUIC connection and all
- *      associated streams. This function ensures that shutdown
- *      is executed exactly once per connection and that all
- *      stream resources owned by the connection are released.
+ *      Close a QUIC connection and detach its streams. The pollset
+ *      reclaims the connection and stream resources after this returns.
  *
  *      The function:
  *        * Marks the connection as closing (app-level state flag)
  *        * Disables further writes
  *        * Logs the shutdown reason
- *        * Triggers a graceful QUIC CONNECTION_CLOSE via SSL_shutdown()
- *          and processes pending QUIC transport events with
- *          SSL_handle_events()
- *        * Iterates through the pollset to locate and free all
+ *        * Attempts QUIC CONNECTION_CLOSE and processes pending
+ *          transport events. A nonzero errorCode requests an immediate
+ *          application close without waiting for stream output to drain.
+ *        * Iterates through the pollset to detach all
  *          associated streams, disabling read/write interest and
  *          unregistering their StreamCtx mappings
  *        * Finally marks the connection's own pollset entry as dead
- *          and releases the SSL handle
  *
  * Results:
  *      None.
  *
  * Side effects:
- *      Frees all active QUIC stream SSL objects owned by the
- *      connection. Removes the connection from pollset tracking.
+ *      Schedules the connection and its streams for deferred cleanup.
  *      Emits diagnostic logs through Ns_Log().
  *
  *----------------------------------------------------------------------
  */
 static void
-quic_conn_enter_shutdown(ConnCtx *cc, const char *why)
+quic_conn_enter_shutdown(ConnCtx *cc, const char *why, uint64_t errorCode)
 {
     NsTLSConfig *dc = cc->dc;
     SSL         *conn;
@@ -1737,8 +1741,19 @@ quic_conn_enter_shutdown(ConnCtx *cc, const char *why)
     Ns_Log(Ns_LogQuicDebug, "[%lld] H3D QUIC conn %p enter shutdown: %s",
            (long long)dc->iter, (void*)conn, (why ? why : "unspecified"));
 
-    /* Try to emit CONNECTION_CLOSE; harmless if already closing */
-    (void)SSL_shutdown(conn);
+    /* Try to emit CONNECTION_CLOSE; harmless if already closing. */
+    if (errorCode != 0u) {
+        const SSL_SHUTDOWN_EX_ARGS args = {
+            .quic_error_code = errorCode,
+            .quic_reason = why
+        };
+        const uint64_t flags = SSL_SHUTDOWN_FLAG_NO_BLOCK
+            | SSL_SHUTDOWN_FLAG_RAPID | SSL_SHUTDOWN_FLAG_NO_STREAM_FLUSH;
+
+        (void)SSL_shutdown_ex(conn, flags, &args, sizeof(args));
+    } else {
+        (void)SSL_shutdown(conn);
+    }
     /*
      * Once only. This previously called SSL_handle_events() a second time as an
      * argument to Ns_Log() - a side effect inside a log statement, evaluated even
@@ -2726,8 +2741,13 @@ static void quic_conn_handle_ic(SSL *listener_ssl, Driver *drvPtr) {
          */
         nghttp3_settings_default(&settings);
         settings.max_field_section_size = 16 * 1024;  // 16KB
-        //settings.qpack_max_dtable_capacity = 4096;
-        //settings.qpack_blocked_streams = 100;
+        /*
+         * Keep dynamic request-header decoding disabled. The legacy
+         * reset callback is handled when the request stream read returns;
+         * it cannot be raised by unblocking that request on a QPACK read.
+         */
+        settings.qpack_max_dtable_capacity = 0u;
+        settings.qpack_blocked_streams = 0u;
 
         Ns_Log(Ns_LogQuicDebug, "[%lld] H3 quic_conn_handle_ic settings"
                " qpack_max_dtable_capacity %lu"
@@ -2857,13 +2877,13 @@ static bool quic_conn_handle_e(ConnCtx *cc, SSL *conn, uint64_t revents)
             Ns_Log(Error, "[%lld] EC QUIC connection error: %s", (long long)dc->iter, buf);
         }
         /* Treat EC as fatal for our pollset: tear down once */
-        quic_conn_enter_shutdown(cc, "EC");
+        quic_conn_enter_shutdown(cc, "EC", 0u);
         return NS_TRUE; /* caller should skip further handling */
     }
 
     if (revents & SSL_POLL_EVENT_ECD) {
         /* Definitive connection death */
-        quic_conn_enter_shutdown(cc, "ECD");
+        quic_conn_enter_shutdown(cc, "ECD", 0u);
         return NS_TRUE;
     }
 
@@ -2875,7 +2895,7 @@ static bool quic_conn_handle_e(ConnCtx *cc, SSL *conn, uint64_t revents)
 
         /* If OpenSSL reports the connection closed, our heuristic says so, close. */
         if (quic_conn_can_be_freed(conn, revents, cc)) {
-            quic_conn_enter_shutdown(cc, "ER/EW->closed");
+            quic_conn_enter_shutdown(cc, "ER/EW->closed", 0u);
             return NS_TRUE;
         }
         /* Otherwise, keep the conn item; ER/EW alone aren't fatal. */
@@ -3108,7 +3128,8 @@ quic_stream_handle_r(ConnCtx *cc, SSL *stream)
                StreamCtxIoState(sc), H3DrainResultCode_str(dr));
 
         /* If a client BIDI request became ready, dispatch it now. */
-        if (sc->kind == H3_KIND_BIDI_REQ
+        if (dr != DRAIN_ERROR
+            && sc->kind == H3_KIND_BIDI_REQ
             && H3_IO_HAS(sc, H3_IO_REQ_READY)
             && !(H3_IO_HAS(sc, H3_IO_REQ_DISPATCHED))) {
             Ns_ReturnCode result;
@@ -3418,7 +3439,7 @@ h3_conn_write_step(ConnCtx *cc)
                 if (rv != 0) {
                     if (nghttp3_err_is_fatal(rv)) {
                         quic_conn_enter_shutdown(cc,
-                                                 "fatal response header submission failure");
+                                                 "fatal response header submission failure", 0u);
                         return NS_TRUE;
                     }
 
@@ -3883,8 +3904,7 @@ h3_conn_write_step(ConnCtx *cc)
                            (long long)sid,
                            remaining);
 
-                    quic_conn_enter_shutdown(
-                                             cc, "SSL_write_ex2 succeeded without progress");
+                    quic_conn_enter_shutdown(cc, "SSL_write_ex2 succeeded without progress", 0u);
                     return NS_FALSE;
                 }
 
@@ -4898,6 +4918,62 @@ h3_headers_log_nv(const StreamCtx *sc, const nghttp3_nv *nva, size_t nvlen, cons
 /*
  *----------------------------------------------------------------------
  *
+ * h3_stream_read_h3 --
+ *
+ *      Feed bytes or FIN to nghttp3. Older versions request a reset via
+ *      a callback; honor it after a successful read, outside the callback.
+ *      Newer versions return a connection error for malformed messages.
+ *
+ * Results:
+ *      The nghttp3 read result, or a negative result if this request
+ *      stream was reset with H3_MESSAGE_ERROR.
+ *
+ * Side effects:
+ *      Resets the request stream on a callback, or shuts down the QUIC
+ *      connection on a returned malformed-message error.
+ *
+ *----------------------------------------------------------------------
+ */
+static nghttp3_ssize
+h3_stream_read_h3(StreamCtx *sc, const uint8_t *bytes, size_t length, int fin)
+{
+    ConnCtx      *cc = sc->cc;
+    int64_t       sid = (int64_t)sc->quic_sid;
+    nghttp3_ssize nread = nghttp3_conn_read_stream(cc->h3conn, sid,
+                                                  bytes, length, fin);
+
+    if (nread == NGHTTP3_ERR_MALFORMED_HTTP_HEADER
+        || nread == NGHTTP3_ERR_MALFORMED_HTTP_MESSAGING) {
+        /*
+         * Since nghttp3 1.11, a malformed message is a connection
+         * error. Once the read returns it, nghttp3 only permits
+         * deleting the connection. Detach all streams now so neither
+         * reads nor writes can use its HTTP/3 state before cleanup.
+         */
+        quic_conn_enter_shutdown(cc, "malformed HTTP/3 message", NGHTTP3_H3_MESSAGE_ERROR);
+
+    } else if (nread >= 0 && sc->message_error_pending) {
+        const uint64_t errorCode = NGHTTP3_H3_MESSAGE_ERROR;
+
+        sc->message_error_pending = NS_FALSE;
+        /*
+         * SSL_stream_reset() sets the response-side error code. OpenSSL
+         * cancels any unfinished receive side when SSL_free() reaps the
+         * stream; it has no public STOP_SENDING API that takes a code.
+         */
+        h3_stream_abort_response(sc, errorCode, "malformed HTTP/3 message");
+        (void)nghttp3_conn_shutdown_stream_read(cc->h3conn, sid);
+        (void)nghttp3_conn_close_stream(cc->h3conn, sid, errorCode);
+        cc->wants_write = NS_TRUE;
+        nread = NGHTTP3_ERR_MALFORMED_HTTP_MESSAGING;
+    }
+
+    return nread;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
  * h3_stream_feed_pending --
  *
  *      Feed any buffered receive data for a given HTTP/3 stream into the
@@ -4949,7 +5025,7 @@ h3_stream_feed_pending(StreamCtx *sc, uint64_t sid)
 
         Ns_Log(Ns_LogQuicDebug, "[%lld] H3[%llu] h3_stream_feed_pending into nghttp3_conn_read_stream buffer %p len %ld (no fin)",
                (long long)sc->cc->dc->iter, (unsigned long long)sid, (const void*)p, n);
-        rv = nghttp3_conn_read_stream(sc->cc->h3conn, (int64_t)sid, p, n, /*fin*/0);
+        rv = h3_stream_read_h3(sc, p, n, 0);
         Ns_Log(Ns_LogQuicDebug, "[%lld] H3[%llu] h3_stream_feed_pending into nghttp3_conn_read_stream buffer %p len %ld (no fin) -> consumed %ld recv %ld",
                (long long)sc->cc->dc->iter, (unsigned long long)sid, (const void*)p, n, rv, sc->rx_emitted_in_pass);
 
@@ -4970,10 +5046,11 @@ h3_stream_feed_pending(StreamCtx *sc, uint64_t sid)
     if (sc->rx_off == sc->rx_len) {
         sc->rx_off = sc->rx_len = 0;
         if (sc->rx_fin_pending) {
-            (void)nghttp3_conn_read_stream(sc->cc->h3conn, (int64_t)sid, NULL, 0, /*fin*/1);
+            nghttp3_ssize rv = h3_stream_read_h3(sc, NULL, 0u, 1);
+
             sc->rx_fin_pending = NS_FALSE;
             sc->eof_seen = NS_TRUE;
-            return FEED_EOF; /* fine to report EOF-style progress */
+            return rv < 0 ? FEED_ERR : FEED_EOF;
         }
     }
     return FEED_OK_PROGRESS;
@@ -5052,11 +5129,10 @@ h3_stream_read_into_hold(StreamCtx *sc, SSL *stream)
              * otherwise defer FIN until the buffered data is consumed.
              */
             if (sc->rx_len == 0u) {
-                (void)nghttp3_conn_read_stream(cc->h3conn,
-                                               (int64_t)sc->h3_sid,
-                                               NULL, 0u, 1);
+                nghttp3_ssize rv = h3_stream_read_h3(sc, NULL, 0u, 1);
+
                 sc->eof_seen = NS_TRUE;
-                return DRAIN_EOF;
+                return rv < 0 ? DRAIN_ERROR : DRAIN_EOF;
             }
 
             sc->rx_fin_pending = NS_TRUE;
@@ -6856,6 +6932,40 @@ static int on_acked_stream_data(nghttp3_conn *UNUSED(conn),
 /*
  *----------------------------------------------------------------------
  *
+ * on_reset_stream --
+ *
+ *      Record an nghttp3 request to reset a malformed message. The
+ *      enclosing read performs the reset and closes the nghttp3 stream
+ *      after the callback returns. Other reset codes are unchanged.
+ *
+ * Results:
+ *      Zero.
+ *
+ * Side effects:
+ *      Marks a bidirectional stream for reset on the QUIC thread.
+ *
+ *----------------------------------------------------------------------
+ */
+static int
+on_reset_stream(nghttp3_conn *UNUSED(conn), int64_t stream_id,
+                uint64_t app_error_code, void *conn_user_data,
+                void *stream_user_data)
+{
+    if (app_error_code == NGHTTP3_H3_MESSAGE_ERROR) {
+        StreamCtx *sc = stream_user_data != NULL
+            ? stream_user_data : StreamCtxGet(conn_user_data, stream_id, 0);
+
+        if (sc != NULL && StreamCtxIsBidi(sc)) {
+            sc->message_error_pending = NS_TRUE;
+        }
+    }
+
+    return 0;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
  * on_stream_close --
  *
  *      Handler for the nghttp3 callback of type 'nghttp3_stream_close'
@@ -6878,12 +6988,12 @@ static int on_stream_close(nghttp3_conn *UNUSED(conn),
            (long long)stream_id,
            (unsigned long long)app_error_code);
 
-    /* nghttp3 has declared the stream terminal, irrespective of its code. */
-    StreamCtxIoSet(sc, H3_IO_TX_FIN);
-    SharedSendWakeBlocked(&sc->sh);
-
-    /* Unregister and free our per-stream context */
-    StreamCtxUnregister(sc);
+    /* A request can fail before nghttp3 attaches the StreamCtx. */
+    if (sc != NULL) {
+        StreamCtxIoSet(sc, H3_IO_TX_FIN);
+        SharedSendWakeBlocked(&sc->sh);
+        StreamCtxUnregister(sc);
+    }
 
     return 0;
 }
@@ -7102,6 +7212,7 @@ static void StreamCtxInit(StreamCtx *sc) {
     sc->resp_nv       = NULL;
     sc->resp_nvlen    = 0;
     sc->tx_state = TX_IDLE;
+    sc->h3_sid = -1;             /* fall back to quic_sid before nghttp3 attaches */
     sc->pidx = (size_t)-1;
     sc->lock    = NULL;          /* borrowed later from pollset slot */
     sc->sh.lock = NULL;          /* borrowed later from pollset slot */
@@ -10578,6 +10689,7 @@ QuicThread(void *arg)
     h3_callbacks.end_stream           = on_end_stream;
     h3_callbacks.acked_stream_data    = on_acked_stream_data;
     h3_callbacks.stream_close         = on_stream_close;
+    h3_callbacks.reset_stream         = on_reset_stream;
     h3_callbacks.deferred_consume     = on_deferred_consume;
 
     h3_mem.user_data = NULL;
@@ -11031,7 +11143,7 @@ QuicThread(void *arg)
                          * processing cannot be resumed reliably. Shutdown also resets and
                          * wakes writers for the connection's streams through pollset reaping.
                          */
-                        quic_conn_enter_shutdown(cc, "nghttp3_conn_unblock_stream failed");
+                        quic_conn_enter_shutdown(cc, "nghttp3_conn_unblock_stream failed", 0u);
 
                         processed_event |= SSL_POLL_EVENT_W;
                         goto skip;
