@@ -943,7 +943,7 @@ program.
 
 
 [para]
-Example: [const NaviServer/4.99.33]
+Example: [const NaviServer/[vset version]]
 
 
 [para]

@@ -1,9 +1,9 @@
 =======================================
-NaviServer 4.99.36, unreleased
+NaviServer 4.99.36, released 2026-12-23
 =======================================
 
  Changes relative to NaviServer 4.99.35:
- 31 files changed, 1297 insertions(+), 232 deletions(-)
+ 36 files changed, 1315 insertions(+), 244 deletions(-)
 
 Security Fixes:
 ---------------
@@ -61,6 +61,12 @@ Bug Fixes:
  - C API: Remove the incorrect pure attribute from the declaration
    of Ns_LogSeveritySetEnabled, which changes logging state.
    (commit dc08deefb)
+
+ - String parsing: Correct pointer qualifiers for mutable buffers
+   and read-only search results. Parse header keys and time prefixes
+   from copies instead of modifying const inputs. This resolves
+   qualifier-discard warnings with newer string-search declarations.
+   (commit 68bcb78f1)
 
 
 Build and Tests:
