@@ -359,7 +359,7 @@ BatchSchemaCreate(Tcl_Interp *interp, Tcl_Obj *document)
     args[1] = NsAtomObj(NS_ATOM_parse);
     args[2] = NsAtomObj(NS_ATOM_DASH_output);
     args[3] = NsAtomObj(NS_ATOM_triples);
-    args[4] = Tcl_NewStringObj("{\"s\":\"\",\"n\":0,\"b\":true,\"z\":null,\"o\":{},\"a\":[]}", -1);
+    args[4] = Tcl_NewStringObj("{\"s\":\"\",\"n\":0,\"b\":true,\"z\":null,\"o\":{},\"a\":[]}", TCL_INDEX_NONE);
     for (size_t index = 0; index < 5u; index++) {
         Tcl_IncrRefCount(args[index]);
     }

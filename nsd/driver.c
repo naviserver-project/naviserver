@@ -7995,7 +7995,7 @@ Ns_DriverGetServerCtx(Ns_Driver *driver, const char *server, Tcl_Interp *interp,
     *ctxPtr = NULL;
     /* Implicit TLS has separate SNI and dynamic-host initialization paths. */
     if ((drvPtr->opts & NS_DRIVER_SSL) != 0u) {
-        Tcl_SetObjResult(interp, Tcl_NewStringObj("driver context API requires a plaintext/STARTTLS driver", -1));
+        Tcl_SetObjResult(interp, Tcl_NewStringObj("driver context API requires a plaintext/STARTTLS driver", TCL_INDEX_NONE));
         return TCL_ERROR;
     }
     Ns_MutexLock(&contextLock);
@@ -8016,7 +8016,7 @@ Ns_DriverGetServerCtx(Ns_Driver *driver, const char *server, Tcl_Interp *interp,
         NS_TLS_SSL_CTX *ctx = NULL;
         result = initProc(interp, arg, &ctx);
         if (result == TCL_OK && ctx == NULL) {
-            Tcl_SetObjResult(interp, Tcl_NewStringObj("TLS context initializer returned no context", -1));
+            Tcl_SetObjResult(interp, Tcl_NewStringObj("TLS context initializer returned no context", TCL_INDEX_NONE));
             result = TCL_ERROR;
         }
         if (result == TCL_OK) {

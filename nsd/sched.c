@@ -226,7 +226,7 @@ NsGetSchedulerStats(Tcl_Interp *interp)
         const SchedTiming *t = timings[i];
         Tcl_Obj *entry = Tcl_NewDictObj();
 
-#define SCHED_FIELD(key, value) Tcl_DictObjPut(NULL, entry, Tcl_NewStringObj(key, -1), value)
+#define SCHED_FIELD(key, value) Tcl_DictObjPut(NULL, entry, Tcl_NewStringObj(key, TCL_INDEX_NONE), value)
         SCHED_FIELD("count", Tcl_NewWideIntObj(t->count));
         SCHED_FIELD("over100ms", Tcl_NewWideIntObj(t->slowCount));
         SCHED_FIELD("lastSeconds", Tcl_NewDoubleObj(t->lastSeconds));
@@ -235,15 +235,15 @@ NsGetSchedulerStats(Tcl_Interp *interp)
         SCHED_FIELD("lastId", Tcl_NewIntObj(t->count == 0 ? -1 : t->lastId));
         SCHED_FIELD("maxId", Tcl_NewIntObj(t->maxSeconds == 0.0 ? -1 : t->maxId));
         SCHED_FIELD("maxObservedAt", Tcl_NewDoubleObj((double)t->maxObservedAt.sec + (double)t->maxObservedAt.usec / 1000000.0));
-        SCHED_FIELD("maxCallback", Tcl_NewStringObj(t->maxCallback, -1));
+        SCHED_FIELD("maxCallback", Tcl_NewStringObj(t->maxCallback, TCL_INDEX_NONE));
         SCHED_FIELD("maxCallbackTruncated", Tcl_NewBooleanObj(t->maxCallbackTruncated));
 #undef SCHED_FIELD
-        Tcl_DictObjPut(NULL, result, Tcl_NewStringObj(names[i], -1), entry);
+        Tcl_DictObjPut(NULL, result, Tcl_NewStringObj(names[i], TCL_INDEX_NONE), entry);
     }
     {
         Tcl_Obj *workers = Tcl_NewDictObj(), *queues = Tcl_NewDictObj();
 
-#define SCHED_COUNT(obj, key, value) Tcl_DictObjPut(NULL, obj, Tcl_NewStringObj(key, -1), Tcl_NewIntObj(value))
+#define SCHED_COUNT(obj, key, value) Tcl_DictObjPut(NULL, obj, Tcl_NewStringObj(key, TCL_INDEX_NONE), Tcl_NewIntObj(value))
         SCHED_COUNT(workers, "current", nThreads);
         SCHED_COUNT(workers, "idle", nIdleThreads);
         SCHED_COUNT(workers, "running", nThreads - nIdleThreads);
@@ -258,8 +258,8 @@ NsGetSchedulerStats(Tcl_Interp *interp)
         Tcl_DictObjPut(NULL, result, NsAtomObj(NS_ATOM_workers), workers);
         Tcl_DictObjPut(NULL, result, NsAtomObj(NS_ATOM_queues), queues);
     }
-    Tcl_DictObjPut(NULL, result, Tcl_NewStringObj("lateLogsSuppressed", -1), Tcl_NewWideIntObj(lateLogsSuppressed));
-    Tcl_DictObjPut(NULL, result, Tcl_NewStringObj("callbackLogsSuppressed", -1), Tcl_NewWideIntObj(callbackLogsSuppressed));
+    Tcl_DictObjPut(NULL, result, Tcl_NewStringObj("lateLogsSuppressed", TCL_INDEX_NONE), Tcl_NewWideIntObj(lateLogsSuppressed));
+    Tcl_DictObjPut(NULL, result, Tcl_NewStringObj("callbackLogsSuppressed", TCL_INDEX_NONE), Tcl_NewWideIntObj(callbackLogsSuppressed));
     Ns_MutexUnlock(&lock);
     Tcl_SetObjResult(interp, result);
 }

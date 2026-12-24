@@ -1056,7 +1056,7 @@ SetPoolAttribute(Tcl_Interp *interp, TCL_SIZE_T nargs, ConnPool *poolPtr, int *v
         if ((valuePtr == &poolPtr->threads.max && value < poolPtr->threads.min)
             || (valuePtr == &poolPtr->threads.min && value > poolPtr->threads.max)) {
             Ns_MutexUnlock(&poolPtr->threads.lock);
-            Tcl_SetObjResult(interp, Tcl_NewStringObj("minthreads exceeds maxthreads", -1));
+            Tcl_SetObjResult(interp, Tcl_NewStringObj("minthreads exceeds maxthreads", TCL_INDEX_NONE));
             return TCL_ERROR;
         }
         *valuePtr = value;

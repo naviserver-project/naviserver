@@ -887,7 +887,7 @@ RetireFile(const char *file, PurgeJob *job)
         return (Unlink(file) == 0 ? NS_OK : NS_ERROR);
     }
 
-    fileObj = Tcl_NewStringObj(file, -1);
+    fileObj = Tcl_NewStringObj(file, TCL_INDEX_NONE);
     Tcl_IncrRefCount(fileObj);
     if (Tcl_FSGetNormalizedPath(NULL, fileObj) == NULL) {
         Ns_Log(Error, "rollfile: cannot normalize retired backup '%s'", file);
