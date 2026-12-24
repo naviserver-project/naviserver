@@ -523,6 +523,31 @@ test ns_log-unregister-head-buffered {reload the head after a later callback rem
     nsv_unset -nocomplain removeHeadLog
 } -result {head:review-head-1 older:review-head-1 older:review-head-2}
 
+test ns_log-severity-exchange {concurrent severity updates return the previous state} -setup {
+    set saved [ns_logctl severity TestExchange off]
+    set threads {}
+} -body {
+    for {set i 0} {$i < 4} {incr i} {
+        lappend threads [ns_thread create {
+            set previousOn 0
+            for {set j 0} {$j < 1000} {incr j} {
+                incr previousOn [ns_logctl severity TestExchange on]
+                incr previousOn [ns_logctl severity TestExchange off]
+            }
+            set previousOn
+        }]
+    }
+    # Every on write is observed exactly once as a previous state.
+    # Both the initial and the final state are off.
+    set total 0
+    foreach thread $threads {
+        incr total [ns_thread wait $thread]
+    }
+    list $total [ns_logctl severity TestExchange]
+} -cleanup {
+    ns_logctl severity TestExchange $saved
+} -result {4000 0}
+
 cleanupTests
 
 # Local variables:

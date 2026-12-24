@@ -231,8 +231,8 @@ static Ns_ObjvTable intensities[] = {
 };
 
 /*
- * The following table defines which severity levels
- * are currently active. The order is important: keep
+ * The following table defines the default settings
+ * for log severities. The order is important: keep
  * it in sync with the Ns_LogSeverity enum.
  *
  * "640 (slots) should be enough for everyone..."
@@ -240,7 +240,7 @@ static Ns_ObjvTable intensities[] = {
 
 static struct {
     const char       *label;
-    bool              enabled;
+    bool              defaultEnabled;
     LogColor          color;
     LogColorIntensity intensity;
 } severityConfig[640] = {
@@ -255,7 +255,11 @@ static struct {
     { "Security",   NS_TRUE,  COLOR_MAGENTA, COLOR_BRIGHT }
 };
 
-/* Keep frequently updated counters separate from the severity settings. */
+/*
+ * The enabled flag controls filtering only. It does not publish severity
+ * metadata, so relaxed access suffices. Keep counters on separate storage.
+ */
+static Ns_AtomicUint32 severityEnabled[sizeof(severityConfig) / sizeof(severityConfig[0])];
 static Ns_AtomicUint64 severityCounts[sizeof(severityConfig) / sizeof(severityConfig[0])];
 
 static const Ns_LogSeverity severityMaxCount = (Ns_LogSeverity)(sizeof(severityConfig) / sizeof(severityConfig[0]));
@@ -290,6 +294,7 @@ NsInitLog(void)
     Ns_LogSeverity i;
 
     for (i = 0; i < severityMaxCount; ++i) {
+        Ns_AtomicUint32Init(&severityEnabled[i], severityConfig[i].defaultEnabled ? 1u : 0u);
         Ns_AtomicUint64Init(&severityCounts[i], 0u);
     }
     Ns_AtomicUint32Init(&hostProcEnabled, 0u);
@@ -315,7 +320,6 @@ NsInitLog(void)
         hPtr = Tcl_CreateHashEntry(&severityTable, buf, &isNew);
         Tcl_SetHashValue(hPtr, INT2PTR(i));
         severityConfig[i].label = Tcl_GetHashKey(&severityTable, hPtr);
-        severityConfig[i].enabled = NS_FALSE;
     }
 
     /*
@@ -359,9 +363,9 @@ NsConfigLog(void)
 {
     const char *section = NS_GLOBAL_CONFIG_PARAMETERS;
 
-    severityConfig[Debug ].enabled = Ns_ConfigBool(section, "logdebug",  NS_FALSE);
-    severityConfig[Dev   ].enabled = Ns_ConfigBool(section, "logdev",    NS_FALSE);
-    severityConfig[Notice].enabled = Ns_ConfigBool(section, "lognotice", NS_TRUE);
+    (void)Ns_LogSeveritySetEnabled(Debug,  Ns_ConfigBool(section, "logdebug",  NS_FALSE));
+    (void)Ns_LogSeveritySetEnabled(Dev,    Ns_ConfigBool(section, "logdev",    NS_FALSE));
+    (void)Ns_LogSeveritySetEnabled(Notice, Ns_ConfigBool(section, "lognotice", NS_TRUE));
 
     hostProcPath = ns_strcopy(Ns_ConfigString(section, "loghostproc", NS_EMPTY_STRING));
     Ns_AtomicUint32StoreRelease(&hostProcEnabled, *hostProcPath != '\0' ? 1u : 0u);
@@ -499,7 +503,7 @@ Ns_CreateLogSeverity(const char *name)
              * For the lower severities, we have already defaults; initialize
              * just the higher ones.
              */
-            severityConfig[severity].enabled = NS_FALSE;
+            Ns_AtomicUint32StoreRelaxed(&severityEnabled[severity], 0u);
             /*
              * Initialize new severity with default colors.
              */
@@ -597,7 +601,7 @@ Ns_LogSeverityEnabled(Ns_LogSeverity severity)
     bool result;
 
     if (likely(severity < severityMaxCount)) {
-        result = severityConfig[severity].enabled;
+        result = (Ns_AtomicUint32LoadRelaxed(&severityEnabled[severity]) != 0u);
     } else {
         result = NS_TRUE;
     }
@@ -616,7 +620,7 @@ Ns_LogSeverityEnabled(Ns_LogSeverity severity)
  *      Previous enabled state.
  *
  * Side effects:
- *      Updating severityConfig
+ *      Atomically replace the enabled flag.
  *
  *----------------------------------------------------------------------
  */
@@ -626,8 +630,7 @@ Ns_LogSeveritySetEnabled(Ns_LogSeverity severity, bool enabled)
     bool result;
 
     if (likely(severity < severityMaxCount)) {
-        result = severityConfig[severity].enabled;
-        severityConfig[severity].enabled = enabled;
+        result = (Ns_AtomicUint32ExchangeRelaxed(&severityEnabled[severity], enabled ? 1u : 0u) != 0u);
     } else {
         result = NS_FALSE;
     }
@@ -1293,8 +1296,7 @@ LogCtlSeverityObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SIZE
          * Don't allow one to deactivate Fatal.
          */
         if (givenEnabled != -1 && severity != Fatal) {
-            enabled = severityConfig[severity].enabled;
-            severityConfig[severity].enabled = (givenEnabled == 1);
+            enabled = Ns_LogSeveritySetEnabled(severity, givenEnabled == 1);
         } else {
             enabled = Ns_LogSeverityEnabled(severity);
         }
@@ -1310,7 +1312,7 @@ LogCtlSeverityObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SIZE
         }
 
         /*
-         * Return the new enabled state.
+         * Return the previous state on update, or the current state on query.
          */
         Tcl_SetObjResult(interp, Tcl_NewBooleanObj(enabled));
     }
