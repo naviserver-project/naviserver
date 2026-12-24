@@ -447,9 +447,8 @@ LogConnThreadCreate(const ConnPool *poolPtr,
  *      or zero on NS_FALSE. Multiple flags may be set.
  *
  * Side effects:
- *      Writes *reasonPtr and briefly acquires the server's pools.lock
- *      to check shutdown state. Does not reserve or create a thread,
- *      or modify pool counters.
+ *      Writes *reasonPtr. Does not reserve or create a thread or modify
+ *      pool counters.
  *
  *----------------------------------------------------------------------
  */
@@ -485,9 +484,7 @@ neededAdditionalConnectionThreads(const ConnPool *poolPtr,
             || poolPtr->wqueue.wait.num > poolPtr->wqueue.lowwatermark)
         && poolPtr->threads.current < poolPtr->threads.max) {
 
-        Ns_MutexLock(&poolPtr->servPtr->pools.lock);
-        wantCreate = !poolPtr->servPtr->pools.shutdown;
-        Ns_MutexUnlock(&poolPtr->servPtr->pools.lock);
+        wantCreate = (Ns_AtomicUint32LoadAcquire(&poolPtr->servPtr->pools.shutdown) == 0u);
 
         if (wantCreate) {
             if (poolPtr->threads.current < poolPtr->threads.min) {
@@ -628,7 +625,7 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
     /*
      * Perform no queuing on shutdown.
      */
-    if (unlikely(servPtr->pools.shutdown)) {
+    if (unlikely(Ns_AtomicUint32LoadAcquire(&servPtr->pools.shutdown) != 0u)) {
         return NS_ERROR;
     }
 
@@ -2207,6 +2204,23 @@ WakeupConnThreads(ConnPool *poolPtr) {
 
     NS_NONNULL_ASSERT(poolPtr != NULL);
 
+    /*
+     * Synchronize with the idle transition in NsConnThread. Either the
+     * worker published its idle state before this lock was acquired, or
+     * it will see shutdown before waiting. Drop the lock before signaling.
+     */
+    Ns_MutexLock(&poolPtr->tqueue.lock);
+    Ns_MutexUnlock(&poolPtr->tqueue.lock);
+
+    /*
+     * Thread slots live for the lifetime of the pool. Inspect their atomic
+     * state without tqueue.lock: an idle trace can hold argPtr->lock while
+     * calling diagnostics which acquire tqueue.lock. Holding tqueue.lock
+     * while waiting for that worker would deadlock shutdown.
+     *
+     * A slot changing state before we signal needs at most a harmless
+     * spurious wakeup; no queue links or connection fields are accessed.
+     */
     for (i = 0; i < poolPtr->threads.max; i++) {
         ConnThreadArg *argPtr = &poolPtr->tqueue.args[i];
         bool idle;
@@ -2254,7 +2268,7 @@ NsStopServer(NsServer *servPtr)
     NS_NONNULL_ASSERT(servPtr != NULL);
 
     Ns_Log(Notice, "server [%s]: stopping", servPtr->server);
-    servPtr->pools.shutdown = NS_TRUE;
+    Ns_AtomicUint32StoreRelease(&servPtr->pools.shutdown, 1u);
     poolPtr = servPtr->pools.firstPtr;
     while (poolPtr != NULL) {
         WakeupConnThreads(poolPtr);
@@ -2276,9 +2290,15 @@ NsWaitServer(NsServer *servPtr, const Ns_Time *toPtr)
     poolPtr = servPtr->pools.firstPtr;
     Ns_MutexLock(&servPtr->pools.lock);
     while (poolPtr != NULL && status == NS_OK) {
-        while (status == NS_OK &&
-               (poolPtr->wqueue.wait.firstPtr != NULL
-                || poolPtr->threads.current > 0)) {
+        while (status == NS_OK) {
+            bool running;
+
+            Ns_MutexLock(&poolPtr->threads.lock);
+            running = (poolPtr->threads.current > 0);
+            Ns_MutexUnlock(&poolPtr->threads.lock);
+            if (!running && Ns_AtomicUint32LoadRelaxed(&poolPtr->wqueue.wait.num) == 0u) {
+                break;
+            }
             status = Ns_CondTimedWait(&poolPtr->wqueue.cond,
                                       &servPtr->pools.lock, toPtr);
         }
@@ -2511,7 +2531,7 @@ NsConnThread(void *arg)
             poolPtr->tqueue.nextPtr = argPtr;
             Ns_MutexUnlock(tqueueLockPtr);
 
-            while (!servPtr->pools.shutdown) {
+            while (Ns_AtomicUint32LoadAcquire(&servPtr->pools.shutdown) == 0u) {
 
                 Ns_GetTime(timePtr);
                 Ns_IncrTime(timePtr, timeout.sec, timeout.usec);
@@ -2594,7 +2614,7 @@ NsConnThread(void *arg)
             poolPtr->threads.idle --;
             Ns_MutexUnlock(threadsLockPtr);
 
-            if (servPtr->pools.shutdown) {
+            if (Ns_AtomicUint32LoadAcquire(&servPtr->pools.shutdown) != 0u) {
                 exitMsg = "shutdown pending";
                 break;
             } else if (status == NS_TIMEOUT) {
@@ -2767,13 +2787,15 @@ NsConnThread(void *arg)
     }
     argPtr->state = connThread_dead;
 
-    Ns_MutexLock(&servPtr->pools.lock);
-    duringShutdown = servPtr->pools.shutdown;
-    Ns_MutexUnlock(&servPtr->pools.lock);
-
-
     {
         bool wakeup;
+
+        /*
+         * Keep the final count change, join handle and notification together
+         * under the mutex used by NsWaitServer for its condition wait.
+         */
+        Ns_MutexLock(&servPtr->pools.lock);
+        duringShutdown = (Ns_AtomicUint32LoadAcquire(&servPtr->pools.shutdown) != 0u);
         /*
          * Record the fact that this driver is exiting by decrementing the
          * actually running threads and wakeup the driver to check against
@@ -2785,6 +2807,13 @@ NsConnThread(void *arg)
         wakeup = (poolPtr->threads.current < poolPtr->threads.min);
         Ns_MutexUnlock(threadsLockPtr);
 
+        joinThread = servPtr->pools.joinThread;
+        Ns_ThreadSelf(&servPtr->pools.joinThread);
+        if (duringShutdown) {
+            Ns_CondSignal(&poolPtr->wqueue.cond);
+        }
+        Ns_MutexUnlock(&servPtr->pools.lock);
+
         /*
          * During shutdown, we do not want to restart connection
          * threads. The driver pointer might be already invalid.
@@ -2794,20 +2823,6 @@ NsConnThread(void *arg)
             NsWakeupDriver(connPtr->drvPtr);
         }
     }
-
-    /*
-     * During shutdown, the main thread waits for signals on the
-     * condition variable to check whether all threads have terminated
-     * already.
-     */
-    if (duringShutdown) {
-        Ns_CondSignal(&poolPtr->wqueue.cond);
-    }
-
-    Ns_MutexLock(&servPtr->pools.lock);
-    joinThread = servPtr->pools.joinThread;
-    Ns_ThreadSelf(&servPtr->pools.joinThread);
-    Ns_MutexUnlock(&servPtr->pools.lock);
 
     if (joinThread != NULL) {
         Ns_ThreadJoin(&joinThread, NULL);
