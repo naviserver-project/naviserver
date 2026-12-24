@@ -622,6 +622,61 @@ Ns_AtomicUint32FetchSubAcqRel(Ns_AtomicUint32 *atomicPtr, uint32_t value)
 /*
  *----------------------------------------------------------------------
  *
+ * Ns_AtomicUint32DecrIfPositiveRelaxed --
+ *
+ *      Atomically decrement a nonzero counter. Relaxed ordering is
+ *      sufficient for counters that do not publish other state.
+ *
+ * Results:
+ *      True if decremented, false if the counter was zero.
+ *
+ * Side effects:
+ *      Does not allow the counter to wrap below zero.
+ *
+ *----------------------------------------------------------------------
+ */
+bool
+Ns_AtomicUint32DecrIfPositiveRelaxed(Ns_AtomicUint32 *atomicPtr)
+{
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    uint32_t value = (uint32_t)InterlockedCompareExchange(&atomicPtr->value, 0, 0);
+
+    while (value != 0u) {
+        uint32_t previous = (uint32_t)InterlockedCompareExchange(&atomicPtr->value,
+                                                                (LONG)(value - 1u),
+                                                                (LONG)value);
+        if (previous == value) {
+            return true;
+        }
+        value = previous;
+    }
+    return false;
+#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    uint32_t value = __atomic_load_n(&atomicPtr->value, __ATOMIC_RELAXED);
+
+    while (value != 0u) {
+        if (__atomic_compare_exchange_n(&atomicPtr->value, &value, value - 1u,
+                                        true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            return true;
+        }
+    }
+    return false;
+#else
+    bool decremented;
+
+    Ns_MutexLock(&atomicPtr->lock);
+    decremented = (atomicPtr->value != 0u);
+    if (decremented) {
+        atomicPtr->value--;
+    }
+    Ns_MutexUnlock(&atomicPtr->lock);
+    return decremented;
+#endif
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
  * Ns_AtomicUint64Init --
  *
  *      Initialize before publishing the object to other threads. On platforms

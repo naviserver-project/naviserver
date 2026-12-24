@@ -134,7 +134,7 @@ typedef struct PollData {
 
 /*
  * Queue statistics are diagnostic gauges.  In particular, the aggregate
- * spooler, writer, and async-writer gauges may be updated from multiple
+ * spooler and async-writer gauges may be updated from multiple
  * threads.  Avoid aborting the server or underflowing unsigned counters when
  * a gauge is observed out of sync.
  */
@@ -391,6 +391,8 @@ static WriterSock *WriterSockRequire(const Conn *connPtr)
     NS_GNUC_NONNULL(1);
 static void WriterSockRelease(WriterSock *wrSockPtr)
     NS_GNUC_NONNULL(1);
+static void WriterStatsDecr(Ns_AtomicUint32 *counterPtr, const char *label)
+    NS_GNUC_NONNULL(1,2);
 static SpoolerState WriterReadFromSpool(WriterSock *curPtr)
     NS_GNUC_NONNULL(1);
 static SpoolerState WriterSend(WriterSock *curPtr, int *err)
@@ -1556,6 +1558,8 @@ DriverInit(const char *server, const char *moduleName, const char *threadName,
 
     Ns_MutexInit(&drvPtr->writer.lock);
     Ns_MutexSetName2(&drvPtr->writer.lock, "ns:drv:writer", threadName);
+    Ns_AtomicUint32Init(&drvPtr->writer.stats.queued, 0u);
+    Ns_AtomicUint32Init(&drvPtr->writer.stats.writing, 0u);
 
     if (ns_sockpair(drvPtr->trigger) != 0) {
         // @infer-ignore MEMORY_LEAK_C
@@ -2221,8 +2225,8 @@ DriverQueuesObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SIZE_T
         result = TCL_ERROR;
 
     } else {
-        const Driver *drvPtr;
-        Tcl_Obj      *resultObj = Tcl_NewListObj(0, NULL);
+        Driver  *drvPtr;
+        Tcl_Obj *resultObj = Tcl_NewListObj(0, NULL);
 
         /*
          * Iterate over all drivers and collect results.
@@ -2290,11 +2294,14 @@ DriverQueuesObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SIZE_T
 
             case WriterQueue:
                 if (drvPtr->writer.threads > 0) {
+                    uint32_t queued = Ns_AtomicUint32LoadRelaxed(&drvPtr->writer.stats.queued);
+                    uint32_t writing = Ns_AtomicUint32LoadRelaxed(&drvPtr->writer.stats.writing);
+
                     Tcl_ListObjAppendElement(interp, listObj, NsAtomObj(NS_ATOM_queued));
-                    Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)drvPtr->writer.stats.queued));
+                    Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)queued));
 
                     Tcl_ListObjAppendElement(interp, listObj, NsAtomObj(NS_ATOM_writing));
-                    Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)drvPtr->writer.stats.writing));
+                    Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)writing));
                 }
             }
 
@@ -8447,6 +8454,30 @@ WriterSockFileVecCleanup(const WriterSock *wrSockPtr) {
 /*
  *----------------------------------------------------------------------
  *
+ * WriterStatsDecr --
+ *
+ *      Decrement a per-driver writer gauge shared by multiple queues.
+ *      An unexpected zero is still reported and never wraps around.
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Updates the gauge or logs a warning if it was already zero.
+ *
+ *----------------------------------------------------------------------
+ */
+static void
+WriterStatsDecr(Ns_AtomicUint32 *counterPtr, const char *label)
+{
+    if (unlikely(!Ns_AtomicUint32DecrIfPositiveRelaxed(counterPtr))) {
+        Ns_Log(Warning, "queue statistics inconsistency: %s counter is already zero", label);
+    }
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
  * WriterSockRequire, WriterSockRelease --
  *
  *      Management functions for WriterSocks. WriterSockRequire() and
@@ -9503,8 +9534,6 @@ WriterThread(void *arg)
             sockPtr = curPtr->sockPtr;
             drvPtr  = sockPtr->drvPtr;
 
-            QueueStatsDecr(drvPtr->writer.stats.writing, "writer writing");
-
             err = 0;
 
             /*
@@ -9631,7 +9660,6 @@ WriterThread(void *arg)
                            "Writer %p continue OK (size %" PRIdz ") => PUSH",
                            (void *)curPtr, curPtr->size);
                     Push(curPtr, writePtr);
-                    drvPtr->writer.stats.writing++;
 
                 } else {
                     WriterMemStatsIncr(&writerMemStats.counters.writer_process_complete);
@@ -9639,6 +9667,7 @@ WriterThread(void *arg)
                     Ns_Log(DriverDebug,
                            "Writer %p done OK (size %" PRIdz ") => RELEASE",
                            (void *)curPtr, curPtr->size);
+                    WriterStatsDecr(&drvPtr->writer.stats.writing, "writer writing");
                     WriterSockRelease(curPtr);
                 }
             } else {
@@ -9652,6 +9681,7 @@ WriterThread(void *arg)
                        (void *)curPtr, curPtr->sockPtr->sock, (int)spoolerState);
                 curPtr->status = spoolerState;
                 curPtr->err    = err;
+                WriterStatsDecr(&drvPtr->writer.stats.writing, "writer writing");
                 WriterSockRelease(curPtr);
             }
             Ns_MutexUnlock(&queuePtr->lock);
@@ -9673,11 +9703,11 @@ WriterThread(void *arg)
                     sockPtr = curPtr->sockPtr;
                     drvPtr  = sockPtr->drvPtr;
 
-                    QueueStatsDecr(drvPtr->writer.stats.queued, "writer queued");
+                    WriterStatsDecr(&drvPtr->writer.stats.queued, "writer queued");
 
                     SockTimeout(sockPtr, &now, &drvPtr->sendwait);
                     Push(curPtr, writePtr);
-                    drvPtr->writer.stats.writing++;
+                    (void)Ns_AtomicUint32FetchAddRelaxed(&drvPtr->writer.stats.writing, 1u);
 
                     queuePtr->queuesize++;
                     curPtr = nextPtr;
@@ -10306,7 +10336,7 @@ NsWriterQueue(Ns_Conn *conn, size_t nsend,
     }
 
     Push(wrSockPtr, queuePtr->sockPtr);
-    wrSockPtr->sockPtr->drvPtr->writer.stats.queued++;
+    (void)Ns_AtomicUint32FetchAddRelaxed(&wrSockPtr->sockPtr->drvPtr->writer.stats.queued, 1u);
     Ns_MutexUnlock(&queuePtr->lock);
 
     /*
