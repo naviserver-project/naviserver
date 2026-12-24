@@ -783,6 +783,7 @@ typedef enum {
     connThread_warmup,
     connThread_ready,
     connThread_idle,
+    connThread_assigned,
     connThread_busy,
     connThread_dead
 } ConnThreadState;
@@ -793,7 +794,7 @@ typedef struct ConnThreadArg {
     Ns_Cond               cond;        /* Cond for signaling this conn thread */
     Ns_Mutex              lock;
     struct ConnThreadArg *nextPtr;     /* used for the conn thread queue */
-    ConnThreadState       state;
+    Ns_AtomicUint32       state;
 } ConnThreadArg;
 
 /*
@@ -818,7 +819,7 @@ typedef struct ConnPool {
         struct {
             Conn *firstPtr;
             Conn *lastPtr;
-            int   num;
+            Ns_AtomicUint32 num;
         } wait;
 
         Ns_Cond  cond;
@@ -850,6 +851,7 @@ typedef struct ConnPool {
         int       idle;
         int       connsperthread;
         int       creating;
+        int       retiring; /* Idle departures reserved but still counted in current. */
     } threads;
 
     /*

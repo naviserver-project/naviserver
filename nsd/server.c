@@ -696,10 +696,12 @@ CreatePool(NsServer *servPtr, const char *pool)
         Tcl_DStringAppend(&ds, ":", 1);
         Tcl_DStringAppend(&ds, NsPoolName(pool), TCL_INDEX_NONE);
 
+        Ns_AtomicUint32Init(&poolPtr->wqueue.wait.num, 0u);
         for (j = 0; j < maxconns; j++) {
             char suffix[64];
 
             snprintf(suffix, 64u, "connthread:%d", j);
+            Ns_AtomicUint32Init(&poolPtr->tqueue.args[j].state, connThread_free);
             Ns_MutexInit(&poolPtr->tqueue.args[j].lock);
             Ns_MutexSetName2(&poolPtr->tqueue.args[j].lock, ds.string, suffix);
             Ns_CondInit(&poolPtr->tqueue.args[j].cond);
