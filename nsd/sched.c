@@ -255,8 +255,8 @@ NsGetSchedulerStats(Tcl_Interp *interp)
         SCHED_COUNT(queues, "waitingWorkers", nWorkerQueue);
         SCHED_COUNT(queues, "peakWaitingWorkers", peakWorkerQueue);
 #undef SCHED_COUNT
-        Tcl_DictObjPut(NULL, result, Tcl_NewStringObj("workers", -1), workers);
-        Tcl_DictObjPut(NULL, result, Tcl_NewStringObj("queues", -1), queues);
+        Tcl_DictObjPut(NULL, result, NsAtomObj(NS_ATOM_workers), workers);
+        Tcl_DictObjPut(NULL, result, NsAtomObj(NS_ATOM_queues), queues);
     }
     Tcl_DictObjPut(NULL, result, Tcl_NewStringObj("lateLogsSuppressed", -1), Tcl_NewWideIntObj(lateLogsSuppressed));
     Tcl_DictObjPut(NULL, result, Tcl_NewStringObj("callbackLogsSuppressed", -1), Tcl_NewWideIntObj(callbackLogsSuppressed));
