@@ -1969,12 +1969,40 @@ simple fallback implementation is used.
 [example_begin]
  ns_section ns/server/s1 {
      ns_param enablehttpproxy true
+     ns_param allowhttpproxy {
+         {192.0.2.10 https://api.example.com}
+         {198.51.100.0/24 http://www.example.com:8080}
+         {2001:db8:1::/64 https://api.example.com}
+     }
  }
  
  ns_section ns/server/s1/modules {
      ns_param revproxy tcl
  }
 [example_end]
+
+[para]
+For absolute-URL GET and POST requests, [const allowhttpproxy] is a Tcl
+list of pairs. Each pair specifies a direct peer IP address or an explicit
+IPv4 or IPv6 CIDR network and one HTTP or HTTPS origin. A bare address
+matches the exact peer string. Networks use [cmd {ns_ip match}] with a
+decimal prefix length without leading zeros (0 to 32 for IPv4, 0 to 128
+for IPv6). A zero prefix permits every peer of that address family.
+
+[para]
+Specify the origin without a trailing slash, path or query. Use lowercase
+schemes and bracket IPv6 origin addresses. Matching is case-sensitive and
+an explicit port must match exactly. Paths and queries after the slash
+are unrestricted within the allowed origin.
+
+[para]
+Before accepting requests, each enabled server validates the policy once
+and groups clients by origin. Restart the server to load changes. A
+missing, empty or invalid policy logs an error with the server name and,
+where applicable, the rule number (starting at 1). The server continues
+running but denies all forward proxy GET and POST requests with HTTP 403.
+No partial policy is used. This setting does not govern CONNECT tunnels.
+Use trusted DNS and network egress controls for approved names.
 
 [para]
 A [emph {reverse proxy}] receives incoming client requests and forwards them to
