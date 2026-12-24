@@ -2834,28 +2834,9 @@ ConnRun(Conn *connPtr)
     NsFreeConnInterp(connPtr);
 
     /*
-     * In case some leftover is in the buffer, signal the driver to
-     * process the remaining bytes.
-     *
+     * A writer or an earlier close may already have returned the request
+     * to the driver.  Only the driver checks for buffered input on reuse.
      */
-    {
-        bool wakeup;
-
-        Ns_MutexLock(&sockPtr->drvPtr->lock);
-        wakeup = (sockPtr->keep && (connPtr->reqPtr->leftover > 0u));
-        Ns_MutexUnlock(&sockPtr->drvPtr->lock);
-
-        if (wakeup) {
-            NsWakeupDriver(sockPtr->drvPtr);
-        }
-    }
-
-    /*
-     * Close the connection. This might free as well the content of
-     * connPtr->reqPtr, so set it to NULL to avoid surprises, if someone might
-     * want to access these structures.
-     */
-
     (void) Ns_ConnClose(conn);
 
     Ns_MutexLock(&connPtr->poolPtr->tqueue.lock);

@@ -2700,7 +2700,7 @@ DriverThread(void *arg)
     char           charBuffer[1], drain[1024];
     int            pollTimeout;
     TCL_SIZE_T     nrBindaddrs = 0;
-    bool           stopping;
+    bool           stopping, bufferedInput = NS_FALSE;
     unsigned int   flags;
     Sock          *sockPtr, *nextPtr, *closePtr = NULL, *waitPtr = NULL, *readPtr = NULL;
     PollData       pdata;
@@ -2854,7 +2854,8 @@ DriverThread(void *arg)
             }
         }
 
-        nrWaiting = PollWait(&pdata, pollTimeout);
+        nrWaiting = PollWait(&pdata, bufferedInput ? 0 : pollTimeout);
+        bufferedInput = NS_FALSE;
         reanimation = PollIn(&pdata, 0);
 
         Ns_Log(DriverDebug, "=== PollWait returned %d, trigger[0] %d", nrWaiting, reanimation);
@@ -3213,6 +3214,14 @@ DriverThread(void *arg)
                        (int64_t)drvPtr->keepwait.sec, drvPtr->keepwait.usec,
                        sockPtr->sock);
 
+                /*
+                 * The driver owns the socket again.  RequestFree() may
+                 * have saved pipelined input in the request buffer.  Do
+                 * not wait for another read event to process those bytes.
+                 */
+                if (sockPtr->reqPtr != NULL && sockPtr->reqPtr->leftover > 0u) {
+                    bufferedInput = NS_TRUE;
+                }
                 SockTimeout(sockPtr, &now, &drvPtr->keepwait);
                 Push(sockPtr, readPtr);
             } else {

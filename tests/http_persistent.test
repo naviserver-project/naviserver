@@ -205,6 +205,35 @@ test http-persist-9 {two requests with content, broken to 3 arbitrary chunks} -c
     unset -nocomplain result d k bytes contentLength
 } -result {content-length 1 content-length 1}
 
+test http-persist-10 {Pipelined request after a writer response} -constraints serverListen -setup {
+    ns_register_proc GET /writer-first {
+        ns_writer submitfile [ns_pagepath 10bytes]
+    }
+    ns_register_proc GET /writer-next {
+        ns_return 200 text/plain next
+    }
+} -body {
+    lassign [ns_sockopen [ns_config test loopback] [ns_config test listenport]] rfd wfd
+    fconfigure $rfd -translation binary -blocking 0
+    fconfigure $wfd -translation crlf
+    set requests "GET /writer-first HTTP/1.1\nHost: test\n\n"
+    append requests "GET /writer-next HTTP/1.1\nHost: test\nConnection: close\n\n"
+    puts -nonewline $wfd $requests
+    flush $wfd
+
+    set response ""
+    while {![eof $rfd] && [lindex [ns_sockselect -timeout 3 [list $rfd] {} {}] 0] ne ""} {
+        append response [read $rfd]
+    }
+    string match "HTTP/1.1 200 *\r\n\r\n0123456789HTTP/1.1 200 *\r\n\r\nnext" $response
+} -cleanup {
+    catch {close $rfd}
+    catch {close $wfd}
+    ns_unregister_op GET /writer-first
+    ns_unregister_op GET /writer-next
+    unset -nocomplain rfd wfd requests response
+} -result 1
+
 # Local variables:
 #    mode: tcl
 #    tcl-indent-level: 4
