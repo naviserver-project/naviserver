@@ -136,6 +136,9 @@ typedef struct PollData {
     Ns_Time        timeout;     /* Min timeout, if any, for next spin. */
 } PollData;
 
+/* Capacity may be released without triggering the thread holding the socket. */
+#define QUEUE_RETRY_MS 50
+
 #define PollIn(ppd, i)           (((ppd)->pfds[(i)].revents & POLLIN)  == POLLIN )
 #define PollOut(ppd, i)          (((ppd)->pfds[(i)].revents & POLLOUT) == POLLOUT)
 #define PollHup(ppd, i)          (((ppd)->pfds[(i)].revents & POLLHUP) == POLLHUP)
@@ -3551,7 +3554,7 @@ static void
 DriverThread(void *arg)
 {
     Driver        *drvPtr = (Driver*)arg;
-    Ns_Time        now, diff;
+    Ns_Time        now, diff, retryAt = {0, 0};
     char           charBuffer[1], drain[1024];
     int            pollTimeout;
     TCL_SIZE_T     nrBindaddrs = 0;
@@ -3656,6 +3659,25 @@ DriverThread(void *arg)
             }
         }
 
+        if (waitPtr != NULL) {
+            int retryMs;
+
+            if (retryAt.sec == 0) {
+                retryAt = now;
+                Ns_IncrTime(&retryAt, 0, QUEUE_RETRY_MS * 1000);
+            }
+            if (Ns_DiffTime(&retryAt, &now, &diff) <= 0
+                || diff.sec > 0 || diff.usec > QUEUE_RETRY_MS * 1000) {
+                /* Deadline reached or clock moved backwards. */
+                retryMs = 0;
+                retryAt = now;
+            } else {
+                retryMs = (int)((diff.usec + 999) / 1000);
+            }
+            if (retryMs < pollTimeout) {
+                pollTimeout = retryMs;
+            }
+        }
         nrWaiting = PollWait(&pdata, bufferedInput ? 0 : pollTimeout);
         bufferedInput = NS_FALSE;
         reanimation = PollIn(&pdata, 0);
@@ -3908,10 +3930,14 @@ DriverThread(void *arg)
          * Retry ready sockets retained after a previous queueing timeout.
          * An explicit wakeup normally indicates newly available capacity;
          * the poll-timeout case prevents an inactive driver from retaining
-         * such sockets indefinitely. Reverse the list so that the oldest
-         * sockets are retried first.
+         * such sockets indefinitely. Check the deadline even on a busy
+         * driver where unrelated I/O can prevent poll from timing out.
+         * Reverse the list so that the oldest sockets are retried first.
          */
-        if ((reanimation || nrWaiting == 0) && waitPtr != NULL) {
+        if (waitPtr != NULL
+            && (reanimation || nrWaiting == 0
+                || (retryAt.sec != 0 && Ns_DiffTime(&now, &retryAt, NULL) >= 0))) {
+            retryAt.sec = 0;
             sockPtr = NULL;
             while ((nextPtr = waitPtr) != NULL) {
                 waitPtr = nextPtr->nextPtr;
@@ -8523,7 +8549,14 @@ SpoolerThread(void *arg)
          * Select and drain the trigger pipe if necessary.
          */
 
-        /*n =*/ (void) PollWait(&pdata, pollTimeout);
+        /*
+         * The driver trigger does not wake this spooler. Retry retained
+         * uploads even if no more data or new uploads arrive.
+         */
+        if (waitPtr != NULL && (pollTimeout < 0 || pollTimeout > QUEUE_RETRY_MS)) {
+            pollTimeout = QUEUE_RETRY_MS;
+        }
+        (void) PollWait(&pdata, pollTimeout);
 
         if (PollIn(&pdata, 0) && unlikely(ns_recv(queuePtr->pipe[0], charBuffer, 1u, 0) != 1)) {
             Ns_Fatal("spooler: trigger ns_recv() failed: %s",
