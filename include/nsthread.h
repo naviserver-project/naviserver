@@ -1495,6 +1495,8 @@ NS_EXTERN void     Ns_AtomicUint64StoreRelease(Ns_AtomicUint64 *atomicPtr, uint6
  * mutex.c:
  */
 
+NS_EXTERN bool Ns_MutexGetLockTrace(void);
+NS_EXTERN void Ns_MutexSetLockTrace(bool enabled);
 NS_EXTERN void Ns_MutexInit(Ns_Mutex *mutexPtr)       NS_GNUC_NONNULL(1);
 NS_EXTERN void Ns_MutexDestroy(Ns_Mutex *mutexPtr);
 NS_EXTERN void Ns_MutexLock(Ns_Mutex *mutexPtr)       NS_GNUC_NONNULL(1);
@@ -1663,6 +1665,7 @@ NS_EXTERN int     ns_snprintf(char *buf, size_t len, const char *fmt, ...);
 #endif
 
 NS_EXTERN int NS_finalshutdown;
+/* Legacy symbol. Use the accessors above for concurrent access. */
 NS_EXTERN bool NS_mutexlocktrace;
 #endif /* NSTHREAD_H */
 

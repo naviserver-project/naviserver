@@ -12,6 +12,8 @@
  */
 #if !defined(NS_NO_MUTEX_TIMING) && !defined(_WIN32)
 #define NS_mutexlocktrace TestMutexTraceEnabled
+#define Ns_MutexGetLockTrace TestMutexGetLockTrace
+#define Ns_MutexSetLockTrace TestMutexSetLockTrace
 #define Ns_MutexInit TestMutexInit
 #define Ns_MutexSetName TestMutexSetName
 #define Ns_MutexSetName2 TestMutexSetName2
@@ -261,7 +263,7 @@ TraceSwitchAndOrdinaryHold(void)
     Ns_MutexLock(&mutex);
     Advance(200000);
     ConditionRelease(&mutex);
-    NS_mutexlocktrace = NS_FALSE;
+    Ns_MutexSetLockTrace(NS_FALSE);
     ConditionReturn(&mutex);
     Advance(300000);
     ConditionRelease(&mutex);
@@ -271,7 +273,7 @@ TraceSwitchAndOrdinaryHold(void)
     CHECK(lockedWrites == 0u && writes == 1u);
     CHECK(strstr(output, "deferred condition-wait holds 1, total 0.200000") != NULL);
     ResetOutput();
-    NS_mutexlocktrace = NS_TRUE;
+    Ns_MutexSetLockTrace(NS_TRUE);
     Ns_MutexLock(&mutex);
     Advance(400000);
     Ns_MutexUnlock(&mutex);
@@ -333,7 +335,7 @@ main(int argc, char **argv)
     (void)argc;
     Tcl_FindExecutable(argv[0]);
     Nsthreads_LibInit();
-    NS_mutexlocktrace = NS_TRUE;
+    Ns_MutexSetLockTrace(NS_TRUE);
     CountTotalMaximumAndAttribution();
     FlushByAnotherOwner();
     BoundedAggregationAndThreshold();

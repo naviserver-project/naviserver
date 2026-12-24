@@ -27,7 +27,30 @@ extern void   NsInitMaster(void);
 extern void   NsInitReentrant(void);
 extern void   NsMutexInitNext(Ns_Mutex *mutex, const char *prefix, uintptr_t *nextPtr)
   NS_GNUC_NONNULL(1,2,3);
+
+#if defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK) \
+    && defined(__GCC_ATOMIC_BOOL_LOCK_FREE) && __GCC_ATOMIC_BOOL_LOCK_FREE == 2
+# define NS_TRACE_ATOMIC_BOOL 1
+static inline bool
+NsMutexTraceEnabled(void)
+{
+    return __atomic_load_n(&NS_mutexlocktrace, __ATOMIC_RELAXED);
+}
+#endif
+
 #ifndef NS_NO_MUTEX_TIMING
+static inline bool
+NsMutexShouldTrace(const Ns_Time *diffPtr)
+{
+#ifdef NS_TRACE_ATOMIC_BOOL
+    /* Keep the common disabled case to a single relaxed load and branch. */
+    return NsMutexTraceEnabled() && (diffPtr->sec > 0 || diffPtr->usec > 100000);
+#else
+    /* Only take the native fallback lock for long waits or holds. */
+    return (diffPtr->sec > 0 || diffPtr->usec > 100000) && Ns_MutexGetLockTrace();
+#endif
+}
+
 extern void   NsMutexCondWaitBegin(Ns_Mutex *mutex) NS_GNUC_NONNULL(1);
 extern void   NsMutexCondWaitEnd(Ns_Mutex *mutex) NS_GNUC_NONNULL(1);
 #else

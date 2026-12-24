@@ -32,6 +32,57 @@
 
 bool NS_mutexlocktrace = NS_FALSE;
 
+/*
+ * Keep the exported bool for compatibility. The flag publishes no other
+ * state. Do not use Ns_AtomicUint32 here: its fallback uses Ns_MutexLock,
+ * which itself consults this flag. The native fallback lock is never held
+ * across timing, logging, or any other NaviServer calls.
+ */
+#ifndef NS_TRACE_ATOMIC_BOOL
+# ifdef _WIN32
+static SRWLOCK traceLock = SRWLOCK_INIT;
+# else
+static pthread_mutex_t traceLock = PTHREAD_MUTEX_INITIALIZER;
+# endif
+#endif
+
+bool
+Ns_MutexGetLockTrace(void)
+{
+#ifdef NS_TRACE_ATOMIC_BOOL
+    return NsMutexTraceEnabled();
+#else
+    bool enabled;
+
+# ifdef _WIN32
+    AcquireSRWLockShared(&traceLock);
+    enabled = NS_mutexlocktrace;
+    ReleaseSRWLockShared(&traceLock);
+# else
+    (void)pthread_mutex_lock(&traceLock);
+    enabled = NS_mutexlocktrace;
+    (void)pthread_mutex_unlock(&traceLock);
+# endif
+    return enabled;
+#endif
+}
+
+void
+Ns_MutexSetLockTrace(bool enabled)
+{
+#ifdef NS_TRACE_ATOMIC_BOOL
+    __atomic_store_n(&NS_mutexlocktrace, enabled, __ATOMIC_RELAXED);
+#elif defined(_WIN32)
+    AcquireSRWLockExclusive(&traceLock);
+    NS_mutexlocktrace = enabled;
+    ReleaseSRWLockExclusive(&traceLock);
+#else
+    (void)pthread_mutex_lock(&traceLock);
+    NS_mutexlocktrace = enabled;
+    (void)pthread_mutex_unlock(&traceLock);
+#endif
+}
+
 
 /*
  * The following structure defines a mutex with
@@ -284,7 +335,7 @@ Ns_MutexLock(Ns_Mutex *mutex)
             if (likely(delta >= 0)) {
                 Ns_IncrTime(&mutexPtr->total_waiting_time, diffTime.sec, diffTime.usec);
 
-                if (NS_mutexlocktrace && (diffTime.sec > 0 || diffTime.usec > 100000)) {
+                if (NsMutexShouldTrace(&diffTime)) {
                     fprintf(stderr, "[%s] Mutex lock %s: wait duration " NS_TIME_FMT "\n",
                             Ns_ThreadGetName(), mutexPtr->name, (int64_t)diffTime.sec, diffTime.usec);
                 }
@@ -440,8 +491,7 @@ RecordHoldTime(Mutex *mutexPtr, Ns_Time *diffPtr)
 static void
 TraceHoldTime(const Mutex *mutexPtr, const Ns_Time *diffPtr)
 {
-    if (NS_mutexlocktrace
-        && (diffPtr->sec > 0 || diffPtr->usec > 100000)) {
+    if (NsMutexShouldTrace(diffPtr)) {
         fprintf(stderr, "[%s] Mutex unlock %s: lock duration " NS_TIME_FMT "\n",
                 Ns_ThreadGetName(), mutexPtr->name, (int64_t)diffPtr->sec, diffPtr->usec);
     }
@@ -461,7 +511,7 @@ NsMutexCondWaitBegin(Ns_Mutex *mutex)
      * If there is no later unlock the diagnostic remains pending. The thread
      * name is copied, so its owner can rename itself or exit before the flush.
      */
-    if (NS_mutexlocktrace && (diff.sec > 0 || diff.usec > 100000)) {
+    if (NsMutexShouldTrace(&diff)) {
         HoldTrace *pendingPtr = &mutexPtr->pending;
 
         ++pendingPtr->count;

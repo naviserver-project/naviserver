@@ -177,7 +177,7 @@ Ns_CsEnter(Ns_Cs *csPtr)
     Ns_DiffTime(&end, &startTime, &diff);
     //Ns_IncrTime(&mutexPtr->total_waiting_time, diff.sec, diff.usec);
 
-    if (NS_mutexlocktrace && (diff.sec > 0 || diff.usec > 100000)) {
+    if (NsMutexShouldTrace(&diff)) {
         /*
          * We can't use Ns_ThreadGetName() here, since at least at the start,
          * it requires a master lock.

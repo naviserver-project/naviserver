@@ -716,13 +716,9 @@ Ns_Main(int argc, char *const* argv, Ns_ServerInitProc *initProc)
         ns_free(localeCopy);
     }
 
-    /*
-     * Turn on logging of long mutex calls if desired. For whatever reason, we
-     * can't access NS_mutexlocktrace from here (unknown external symbol),
-     * although it is defined exactly like NS_finalshutdown;
-     */
+    /* Command-mode threads can already be running during configuration. */
 #ifndef _WIN32
-    NS_mutexlocktrace = Ns_ConfigBool(NS_GLOBAL_CONFIG_PARAMETERS, "mutexlocktrace", NS_FALSE);
+    Ns_MutexSetLockTrace(Ns_ConfigBool(NS_GLOBAL_CONFIG_PARAMETERS, "mutexlocktrace", NS_FALSE));
 #endif
 
     {

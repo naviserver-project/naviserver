@@ -88,6 +88,18 @@ Occurrences(const char *text, const char *needle)
     return count;
 }
 
+/* Exercise concurrent reads and writes even when no hold exceeds 100 ms. */
+static void
+ToggleTrace(void *arg)
+{
+    unsigned int i;
+
+    (void)arg;
+    for (i = 0u; i < 10000u; ++i) {
+        Ns_MutexSetLockTrace((i & 1u) == 0u);
+    }
+}
+
 static void
 Signaler(void *arg)
 {
@@ -197,16 +209,25 @@ main(int argc, char **argv)
     Nsthreads_LibInit();
 #ifndef NS_NO_MUTEX_TIMING
     {
+        Ns_Thread thread;
+        unsigned int i;
         FILE *trace = tmpfile();
         int saved;
         char buffer[16384];
         size_t length;
 
         CHECK(trace != NULL);
+        Ns_ThreadCreate(ToggleTrace, NULL, 0, &thread);
+        for (i = 0u; i < 10000u; ++i) {
+            (void)Ns_MutexGetLockTrace();
+        }
+        Ns_ThreadJoin(&thread, NULL);
         saved = DUP(FILENO(stderr));
         CHECK(saved >= 0);
         CHECK(DUP2(FILENO(trace), FILENO(stderr)) >= 0);
-        NS_mutexlocktrace = NS_TRUE;
+        CHECK(!Ns_MutexGetLockTrace());
+        Ns_MutexSetLockTrace(NS_TRUE);
+        CHECK(Ns_MutexGetLockTrace());
         Ns_ThreadSetName("-mutex-timing-test-");
         WaitCase("timing-idle-timeout", NS_FALSE, NS_TRUE, 0);
         WaitCase("timing-idle-signal", NS_TRUE, NS_FALSE, 0);
@@ -215,7 +236,8 @@ main(int argc, char **argv)
         WaitCase("timing-long-timeout", NS_FALSE, NS_TRUE, 130);
         WaitCase("timing-long-timed-signal", NS_TRUE, NS_TRUE, 130);
         ExpiredAndTryLock();
-        NS_mutexlocktrace = NS_FALSE;
+        Ns_MutexSetLockTrace(NS_FALSE);
+        CHECK(!Ns_MutexGetLockTrace());
         fflush(stderr);
         CHECK(DUP2(saved, FILENO(stderr)) >= 0);
         CLOSE(saved);
