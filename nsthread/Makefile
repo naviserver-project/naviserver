@@ -34,9 +34,16 @@ include ../include/Makefile.build
 
 .PHONY: check clean-atomic
 clean: clean-atomic
-check: atomictest$(EXEEXT) atomic-fallback-test$(EXEEXT)
+check: atomictest$(EXEEXT) atomic-fallback-test$(EXEEXT) rwlock-stats-test$(EXEEXT)
 	LD_LIBRARY_PATH="$(CURDIR):$${LD_LIBRARY_PATH}" DYLD_LIBRARY_PATH="$(CURDIR):$${DYLD_LIBRARY_PATH}" ./atomictest$(EXEEXT)
 	LD_LIBRARY_PATH="$(CURDIR):$${LD_LIBRARY_PATH}" DYLD_LIBRARY_PATH="$(CURDIR):$${DYLD_LIBRARY_PATH}" ./atomic-fallback-test$(EXEEXT)
+
+	LD_LIBRARY_PATH="$(CURDIR):$${LD_LIBRARY_PATH}" DYLD_LIBRARY_PATH="$(CURDIR):$${DYLD_LIBRARY_PATH}" ./rwlock-stats-test$(EXEEXT)
+
+rwlock-stats-test$(EXEEXT): rwlock-stats-test.o $(LIBFILE)
+	$(CC) $(LDFLAGS) -o $@ rwlock-stats-test.o $(PGMLIBS) $(CCLIBS) $(CCRPATH)
+
+rwlock-stats-test.o: rwlock-stats-test.c ../include/nsthread.h
 
 atomictest$(EXEEXT): atomictest.o $(LIBFILE)
 	$(CC) $(LDFLAGS) -o $@ atomictest.o $(PGMLIBS) $(CCLIBS)
@@ -48,6 +55,6 @@ atomictest.o: atomictest.c ../include/nsthread.h
 atomic-fallback-test.o: atomic-fallback-test.c atomictest.c atomic.c thread.h ../include/nsthread.h
 
 clean-atomic:
-	$(RM) atomictest$(EXEEXT) atomic-fallback-test$(EXEEXT) atomictest.o atomic-fallback-test.o
+	$(RM) atomictest$(EXEEXT) atomic-fallback-test$(EXEEXT) atomictest.o atomic-fallback-test.o rwlock-stats-test$(EXEEXT) rwlock-stats-test.o
 # \
 !endif
