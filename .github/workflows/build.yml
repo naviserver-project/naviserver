@@ -26,7 +26,7 @@ jobs:
         include:
           - os: ubuntu-latest
             compiler: gcc-14
-            tcltag: core-8-6-18
+            tcltag: core-8-6-19
             nsf_version: 2.5.0
             tdom_version: 0.9.1
             with_deprecated: 1
@@ -34,7 +34,7 @@ jobs:
 
           - os: ubuntu-22.04
             compiler: gcc
-            tcltag: core-8-6-18
+            tcltag: core-8-6-19
             nsf_version: 2.4.0
             tdom_version: 0.9.6
             with_deprecated: 0
@@ -66,7 +66,7 @@ jobs:
 
           - os: ubuntu-latest
             compiler: gcc-14
-            tcltag: 9.0.4
+            tcltag: 9.0.5
             nsf_version: HEAD
             tcllib_version: "2.0"
             ns_modules: nsdbpg nsdbsqlite nsdblmdb nsdbi nsdbipg nsudp nscoap nssmtpd nsloopctl nsauthpam nsdns nsmarkdown
