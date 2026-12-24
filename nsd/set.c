@@ -18,6 +18,8 @@
 
 #include "nsd.h"
 
+static Ns_AtomicUint64 createdSets;
+
 /*
  * Typedefs of functions
  */
@@ -404,7 +406,22 @@ NsSetResize(Ns_Set *set, size_t newSize, int bufferSize)
 /*
  *----------------------------------------------------------------------
  *
- * Ns_SetCreate --
+ * NsInitSet --
+ *
+ *      Initialize the process-wide live set counter before creating sets.
+ *
+ *----------------------------------------------------------------------
+ */
+void
+NsInitSet(void)
+{
+    Ns_AtomicUint64Init(&createdSets, 0u);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * SetCreate --
  *
  *      Initialize a new set.
  *
@@ -416,13 +433,13 @@ NsSetResize(Ns_Set *set, size_t newSize, int bufferSize)
  *
  *----------------------------------------------------------------------
  */
-static long createdSets = 0;
 static Ns_Set *
 SetCreate(const char *name, size_t size)
 {
-    Ns_Set *setPtr;
+    Ns_Set        *setPtr;
+    const uint64_t previous = Ns_AtomicUint64FetchAddRelaxed(&createdSets, 1u);
 
-    createdSets++;
+    (void)previous;
     setPtr = ns_malloc(sizeof(Ns_Set));
     setPtr->size = 0u;
     setPtr->maxSize = size;
@@ -433,8 +450,8 @@ SetCreate(const char *name, size_t size)
 #endif
     setPtr->flags = 0u;
 #ifdef NS_SET_DEBUG
-    Ns_Log(Notice, "SetCreate %p '%s': size %ld/%ld (created %ld)",
-           (void*)setPtr, setPtr->name, size, setPtr->maxSize, createdSets);
+    Ns_Log(Notice, "SetCreate %p '%s': size %ld/%ld (created %" PRIu64 ")",
+           (void*)setPtr, setPtr->name, size, setPtr->maxSize, previous + 1u);
 #endif
 
     return setPtr;
@@ -476,16 +493,19 @@ Ns_SetFree(Ns_Set *set)
 #ifndef NS_SET_DSTRING
         size_t i;
 #endif
+        uint64_t previous;
+
         assert(set->size <  set->maxSize);
-        createdSets --;
+        previous = Ns_AtomicUint64FetchSubRelaxed(&createdSets, 1u);
+        (void)previous;
 
 #ifdef NS_SET_DSTRING
         Ns_Log(Ns_LogNsSetDebug,
                "Ns_SetFree %p '%s': size %ld/%ld"
                " data %" PRITcl_Size "/%" PRITcl_Size
-               " (created %ld)",
+               " (created %" PRIu64 ")",
                 (void*)set, set->name, set->size, set->maxSize,
-                set->data.length, set->data.spaceAvl, createdSets);
+                set->data.length, set->data.spaceAvl, previous - 1u);
         Tcl_DStringFree(&set->data);
 #else
         Ns_Log(Ns_LogNsSetDebug, "Ns_SetFree %p '%s': elements %ld",
@@ -1804,6 +1824,7 @@ Ns_SetRecreate(Ns_Set *set)
     NS_NONNULL_ASSERT(set != NULL);
 
     newSet = ns_malloc(sizeof(Ns_Set));
+    (void)Ns_AtomicUint64FetchAddRelaxed(&createdSets, 1u);
     newSet->size = set->size;
     newSet->maxSize = set->maxSize;
     newSet->name = ns_strcopy(set->name);
@@ -1898,6 +1919,7 @@ Ns_SetRecreate2(Ns_Set **toPtr, Ns_Set *from)
          * Ns_SetRecreate()
          */
         newSet = ns_malloc(sizeof(Ns_Set));
+        (void)Ns_AtomicUint64FetchAddRelaxed(&createdSets, 1u);
         newSet->name = ns_strcopy(from->name);
         Ns_Log(Debug, "Ns_SetRecreate2: create a new set, new %" PRIuz "/%" PRIuz,
                from->size, from->maxSize);

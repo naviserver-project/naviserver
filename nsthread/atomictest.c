@@ -238,6 +238,10 @@ main(int argc, char **argv)
     CHECK(Ns_AtomicUint64LoadRelaxed(&value64) == UINT64_MAX);
     CHECK(Ns_AtomicUint64FetchAddRelaxed(&value64, 2u) == UINT64_MAX);
     CHECK(Ns_AtomicUint64LoadRelaxed(&value64) == 1u);
+    CHECK(Ns_AtomicUint64FetchSubRelaxed(&value64, 2u) == 1u);
+    CHECK(Ns_AtomicUint64LoadRelaxed(&value64) == UINT64_MAX);
+    CHECK(Ns_AtomicUint64FetchSubRelaxed(&value64, UINT64_MAX - 1u) == UINT64_MAX);
+    CHECK(Ns_AtomicUint64LoadRelaxed(&value64) == 1u);
 #ifdef NS_ATOMIC_MUTEX_FALLBACK
     CHECK(value64.lock != NULL);
     CHECK(strcmp(Ns_MutexGetName(&value64.lock), "atomic64") == 0);

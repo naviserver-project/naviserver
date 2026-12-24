@@ -241,20 +241,22 @@ static Ns_ObjvTable intensities[] = {
 static struct {
     const char       *label;
     bool              enabled;
-    long              count;
     LogColor          color;
     LogColorIntensity intensity;
 } severityConfig[640] = {
-    { "Notice",     NS_TRUE,  0, COLOR_DEFAULT, COLOR_NORMAL },
-    { "Warning",    NS_TRUE,  0, COLOR_DEFAULT, COLOR_BRIGHT },
-    { "Error",      NS_TRUE,  0, COLOR_RED,     COLOR_BRIGHT },
-    { "Fatal",      NS_TRUE,  0, COLOR_RED,     COLOR_BRIGHT },
-    { "Bug",        NS_TRUE,  0, COLOR_RED,     COLOR_BRIGHT },
-    { "Debug",      NS_FALSE, 0, COLOR_BLUE,    COLOR_NORMAL },
-    { "Deprecated", NS_TRUE,  0, COLOR_MAGENTA, COLOR_NORMAL },
-    { "Dev",        NS_FALSE, 0, COLOR_GREEN,   COLOR_NORMAL },
-    { "Security",   NS_TRUE,  0, COLOR_MAGENTA, COLOR_BRIGHT }
+    { "Notice",     NS_TRUE,  COLOR_DEFAULT, COLOR_NORMAL },
+    { "Warning",    NS_TRUE,  COLOR_DEFAULT, COLOR_BRIGHT },
+    { "Error",      NS_TRUE,  COLOR_RED,     COLOR_BRIGHT },
+    { "Fatal",      NS_TRUE,  COLOR_RED,     COLOR_BRIGHT },
+    { "Bug",        NS_TRUE,  COLOR_RED,     COLOR_BRIGHT },
+    { "Debug",      NS_FALSE, COLOR_BLUE,    COLOR_NORMAL },
+    { "Deprecated", NS_TRUE,  COLOR_MAGENTA, COLOR_NORMAL },
+    { "Dev",        NS_FALSE, COLOR_GREEN,   COLOR_NORMAL },
+    { "Security",   NS_TRUE,  COLOR_MAGENTA, COLOR_BRIGHT }
 };
+
+/* Keep frequently updated counters separate from the severity settings. */
+static Ns_AtomicUint64 severityCounts[sizeof(severityConfig) / sizeof(severityConfig[0])];
 
 static const Ns_LogSeverity severityMaxCount = (Ns_LogSeverity)(sizeof(severityConfig) / sizeof(severityConfig[0]));
 static Ns_LogSeverity severityIdx = 0;
@@ -287,6 +289,9 @@ NsInitLog(void)
     int            isNew;
     Ns_LogSeverity i;
 
+    for (i = 0; i < severityMaxCount; ++i) {
+        Ns_AtomicUint64Init(&severityCounts[i], 0u);
+    }
     Ns_AtomicUint32Init(&hostProcEnabled, 0u);
     Ns_MutexSetName(&lock, "ns:log");
     Ns_CondInit(&cond);
@@ -637,9 +642,8 @@ Ns_LogSeveritySetEnabled(Ns_LogSeverity severity, bool enabled)
  * LogStats --
  *
  *      Return a Tcl list containing the labels and counts for all
- *      severities.  The function should be probably be guarded by a
- *      lock, but we have just single word operations and potentially
- *      incorrect counts are not fatal.
+ *      severities. Each count is read atomically. The list is not a
+ *      simultaneous snapshot of all severities.
  *
  * Results:
  *      Tcl list
@@ -658,7 +662,8 @@ LogStats(void)
     listObj = Tcl_NewListObj(0, NULL);
     for (s = 0; s < severityIdx; s++) {
         (void)Tcl_ListObjAppendElement(NULL, listObj, Tcl_NewStringObj(severityConfig[s].label, TCL_INDEX_NONE));
-        (void)Tcl_ListObjAppendElement(NULL, listObj, Tcl_NewLongObj(severityConfig[s].count));
+        (void)Tcl_ListObjAppendElement(NULL, listObj,
+                                       Tcl_NewWideIntObj((Tcl_WideInt)Ns_AtomicUint64LoadRelaxed(&severityCounts[s])));
     }
     return listObj;
 }
@@ -723,11 +728,8 @@ Ns_VALog(Ns_LogSeverity severity, const char *fmt, va_list apSrc)
     if (likely(severity < severityMaxCount) && Ns_LogSeverityEnabled(severity)) {
         size_t    length, offset;
         LogEntry *entryPtr;
-        /*
-         * Track usage to provide statistics.  The next line can lead
-         * potentially to data races (dirty reads).
-         */
-        severityConfig[severity].count ++;
+
+        (void)Ns_AtomicUint64FetchAddRelaxed(&severityCounts[severity], 1u);
 
         /*
          * Append new or reuse log entry record.
