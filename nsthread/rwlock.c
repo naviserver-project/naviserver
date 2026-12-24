@@ -58,17 +58,16 @@
 //#define NS_NO_MUTEX_TIMING 1
 
 /*
- * The following structure defines a read/write lock including a mutex
- * to protect access to the structure and condition variables for waiting
- * reader and writer threads.
+ * Readers can update statistics concurrently, and Ns_RWLockList()
+ * can sample them without acquiring the rwlock.  These counters do
+ * not publish any protected data, so relaxed ordering is sufficient.
  */
 
 typedef struct RwLock {
     pthread_rwlock_t rwlock;
-    unsigned long    nlock;
-    unsigned long    nrlock;
-    unsigned long    nwlock;
-    unsigned long    nbusy;
+    Ns_AtomicUint64  nrlock;
+    Ns_AtomicUint64  nwlock;
+    Ns_AtomicUint64  nbusy;
     struct RwLock   *nextPtr;
     uintptr_t        id;
     Ns_Time          start_time;
@@ -109,6 +108,8 @@ Ns_RWLockList(Tcl_DString *dsPtr)
 
     Ns_MasterLock();
     for (rwlockPtr = firstRwlockPtr; rwlockPtr != NULL; rwlockPtr = rwlockPtr->nextPtr) {
+        const uint64_t reads = Ns_AtomicUint64LoadRelaxed(&rwlockPtr->nrlock);
+        const uint64_t writes = Ns_AtomicUint64LoadRelaxed(&rwlockPtr->nwlock);
         char *p = buf;
 
         Tcl_DStringStartSublist(dsPtr);
@@ -118,9 +119,9 @@ Ns_RWLockList(Tcl_DString *dsPtr)
         *p++ = ' ';
         p += ns_uint64toa(p, (uint64_t)rwlockPtr->id);
         *p++ = ' ';
-        p += ns_uint64toa(p, (uint64_t)rwlockPtr->nlock);
+        p += ns_uint64toa(p, reads + writes);
         *p++ = ' ';
-        p += ns_uint64toa(p, (uint64_t)rwlockPtr->nbusy);
+        p += ns_uint64toa(p, Ns_AtomicUint64LoadRelaxed(&rwlockPtr->nbusy));
 #ifndef NS_NO_MUTEX_TIMING
         p += snprintf(p, sizeof(buf) - (size_t)(p - buf),
                       " " NS_TIME_FMT " " NS_TIME_FMT " " NS_TIME_FMT,
@@ -135,9 +136,9 @@ Ns_RWLockList(Tcl_DString *dsPtr)
                       (int64_t)0, (long)0);
 #endif
         *p++ = ' ';
-        p += ns_uint64toa(p, (uint64_t)rwlockPtr->nrlock);
+        p += ns_uint64toa(p, reads);
         *p++ = ' ';
-        (void)ns_uint64toa(p, (uint64_t)rwlockPtr->nwlock);
+        (void)ns_uint64toa(p, writes);
         Tcl_DStringAppend(dsPtr, buf, TCL_INDEX_NONE);
         Tcl_DStringEndSublist(dsPtr);
     }
@@ -173,6 +174,9 @@ Ns_RWLockInit(Ns_RWLock *rwPtr)
     NS_NONNULL_ASSERT(rwPtr != NULL);
 
     lockPtr = ns_calloc(1u, sizeof(RwLock));
+    Ns_AtomicUint64Init(&lockPtr->nrlock, 0u);
+    Ns_AtomicUint64Init(&lockPtr->nwlock, 0u);
+    Ns_AtomicUint64Init(&lockPtr->nbusy, 0u);
 
     Ns_MasterLock();
     lockPtr->nextPtr = firstRwlockPtr;
@@ -300,6 +304,9 @@ Ns_RWLockDestroy(Ns_RWLock *rwPtr)
          *rwlockPtrPtr = lockPtr->nextPtr;
          Ns_MasterUnlock();
 
+        Ns_AtomicUint64Destroy(&lockPtr->nrlock);
+        Ns_AtomicUint64Destroy(&lockPtr->nwlock);
+        Ns_AtomicUint64Destroy(&lockPtr->nbusy);
         *rwPtr = NULL;
     }
 }
@@ -348,10 +355,9 @@ Ns_RWLockRdLock(Ns_RWLock *rwPtr)
         if (err != 0) {
             NsThreadFatal("Ns_RWLockRdLock", "pthread_rwlock_rdlock", err);
         }
-        lockPtr->nbusy++;
+        (void)Ns_AtomicUint64FetchAddRelaxed(&lockPtr->nbusy, 1u);
     }
-    lockPtr->nlock++;
-    lockPtr->nrlock++;
+    (void)Ns_AtomicUint64FetchAddRelaxed(&lockPtr->nrlock, 1u);
 }
 
 
@@ -405,7 +411,7 @@ Ns_RWLockWrLock(Ns_RWLock *rwPtr)
         if (err != 0) {
             NsThreadFatal("Ns_RWLockWrLock", "pthread_rwlock_wrlock", err);
         }
-        lockPtr->nbusy ++;
+        (void)Ns_AtomicUint64FetchAddRelaxed(&lockPtr->nbusy, 1u);
 
 #ifndef NS_NO_MUTEX_TIMING
         /*
@@ -420,8 +426,7 @@ Ns_RWLockWrLock(Ns_RWLock *rwPtr)
     lockPtr->rw = NS_WRITE;
     lockPtr->start_time = startTime;
 #endif
-    lockPtr->nlock ++;
-    lockPtr->nwlock++;
+    (void)Ns_AtomicUint64FetchAddRelaxed(&lockPtr->nwlock, 1u);
 }
 
 

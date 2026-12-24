@@ -34,7 +34,7 @@ include ../include/Makefile.build
 
 .PHONY: check clean-atomic clean-mutex-timing clean-hex
 clean: clean-atomic clean-mutex-timing clean-hex
-check: hex-test$(EXEEXT) atomictest$(EXEEXT) atomic-fallback-test$(EXEEXT) mutex-timing-test$(EXEEXT) mutex-diagnostics-test$(EXEEXT) thread-identity-test$(EXEEXT)
+check: hex-test$(EXEEXT) atomictest$(EXEEXT) atomic-fallback-test$(EXEEXT) mutex-timing-test$(EXEEXT) mutex-diagnostics-test$(EXEEXT) thread-identity-test$(EXEEXT) rwlock-stats-test$(EXEEXT)
 	LD_LIBRARY_PATH="$(CURDIR):$${LD_LIBRARY_PATH}" DYLD_LIBRARY_PATH="$(CURDIR):$${DYLD_LIBRARY_PATH}" ./hex-test$(EXEEXT)
 	LD_LIBRARY_PATH="$(CURDIR):$${LD_LIBRARY_PATH}" DYLD_LIBRARY_PATH="$(CURDIR):$${DYLD_LIBRARY_PATH}" ./atomictest$(EXEEXT)
 	LD_LIBRARY_PATH="$(CURDIR):$${LD_LIBRARY_PATH}" DYLD_LIBRARY_PATH="$(CURDIR):$${DYLD_LIBRARY_PATH}" ./atomic-fallback-test$(EXEEXT)
@@ -42,6 +42,7 @@ check: hex-test$(EXEEXT) atomictest$(EXEEXT) atomic-fallback-test$(EXEEXT) mutex
 	LD_LIBRARY_PATH="$(CURDIR):$${LD_LIBRARY_PATH}" DYLD_LIBRARY_PATH="$(CURDIR):$${DYLD_LIBRARY_PATH}" ./mutex-diagnostics-test$(EXEEXT)
 
 	LD_LIBRARY_PATH="$(CURDIR):$${LD_LIBRARY_PATH}" DYLD_LIBRARY_PATH="$(CURDIR):$${DYLD_LIBRARY_PATH}" ./thread-identity-test$(EXEEXT)
+	LD_LIBRARY_PATH="$(CURDIR):$${LD_LIBRARY_PATH}" DYLD_LIBRARY_PATH="$(CURDIR):$${DYLD_LIBRARY_PATH}" ./rwlock-stats-test$(EXEEXT)
 
 hex-test$(EXEEXT): hex-test.o $(LIBFILE)
 	$(CC) $(LDFLAGS) -o $@ hex-test.o $(PGMLIBS) $(CCLIBS) $(CCRPATH)
@@ -56,6 +57,11 @@ thread-identity-test$(EXEEXT): thread-identity-test.o $(LIBFILE)
 
 thread-identity-test.o: thread-identity-test.c ../include/nsthread.h
 
+rwlock-stats-test$(EXEEXT): rwlock-stats-test.o $(LIBFILE)
+	$(CC) $(LDFLAGS) -o $@ rwlock-stats-test.o $(PGMLIBS) $(CCLIBS) $(CCRPATH)
+
+rwlock-stats-test.o: rwlock-stats-test.c ../include/nsthread.h
+
 mutex-diagnostics-test$(EXEEXT): mutex-diagnostics-test.o $(LIBFILE)
 	$(CC) $(LDFLAGS) -o $@ mutex-diagnostics-test.o $(PGMLIBS) $(CCLIBS) $(CCRPATH)
 
@@ -68,6 +74,7 @@ mutex-timing-test.o: mutex-timing-test.c ../include/nsthread.h
 
 clean-mutex-timing:
 	$(RM) mutex-timing-test$(EXEEXT) mutex-timing-test.o mutex-diagnostics-test$(EXEEXT) mutex-diagnostics-test.o thread-identity-test$(EXEEXT) thread-identity-test.o
+	$(RM) rwlock-stats-test$(EXEEXT) rwlock-stats-test.o
 
 atomictest$(EXEEXT): atomictest.o $(LIBFILE)
 	$(CC) $(LDFLAGS) -o $@ atomictest.o $(PGMLIBS) $(CCLIBS) $(CCRPATH)
