@@ -74,8 +74,8 @@ static void AppendConn(Tcl_DString *dsPtr, Conn *connPtr, NsConnState state, boo
 static void AppendConnList(Tcl_DString *dsPtr, Conn *firstPtr, NsConnState state, bool checkforproxy, bool logidentifier, bool timings)
     NS_GNUC_NONNULL(1);
 
-static bool neededAdditionalConnectionThreads(const ConnPool *poolPtr, int waiting, unsigned int *reasonPtr)
-    NS_GNUC_NONNULL(1,3);
+static bool ReserveConnThread(ConnPool *poolPtr, ConnThreadCreateLog *logPtr)
+    NS_GNUC_NONNULL(1,2);
 
 static void LogConnThreadCreate(const ConnPool *poolPtr, const ConnThreadCreateLog *logPtr)
     NS_GNUC_NONNULL(1,2);
@@ -456,7 +456,7 @@ LogConnThreadCreate(const ConnPool *poolPtr,
 /*
  *----------------------------------------------------------------------
  *
- * neededAdditionalConnectionThreads --
+ * ReserveConnThread --
  *
  *      Determine whether the pool should create an additional connection
  *      thread. Creation is requested when the current thread count is
@@ -468,30 +468,28 @@ LogConnThreadCreate(const ConnPool *poolPtr,
  *      waiting queue exceeds the high watermark, another creation may
  *      proceed while a previous creation is still in progress.
  *
- *      The caller must hold threads.lock. The supplied waiting count is a
- *      snapshot. The watermarks are immutable after pool creation.
+ *      The caller must hold threads.lock across the decision and reservation
+ *      so competing dispatchers and NsWaitServer see the updated count.
  *
  * Results:
- *      NS_TRUE if creation is requested; otherwise NS_FALSE.
- *      Sets *reasonPtr to the applicable CONN_CREATE_* flags on NS_TRUE,
- *      or zero on NS_FALSE. Multiple flags may be set.
+ *      NS_TRUE if the caller must call CreateConnThread after unlocking.
  *
  * Side effects:
- *      Writes *reasonPtr. Does not reserve or create a thread or modify
- *      pool counters.
+ *      Record the decision and count the starting worker on success.
  *
  *----------------------------------------------------------------------
  */
 static bool
-neededAdditionalConnectionThreads(const ConnPool *poolPtr, int waiting,
-                                  unsigned int *reasonPtr)
+ReserveConnThread(ConnPool *poolPtr, ConnThreadCreateLog *logPtr)
 {
     bool wantCreate = NS_FALSE;
+    int  waiting;
 
     NS_NONNULL_ASSERT(poolPtr != NULL);
-    NS_NONNULL_ASSERT(reasonPtr != NULL);
+    NS_NONNULL_ASSERT(logPtr != NULL);
 
-    *reasonPtr = 0u;
+    waiting = (int)Ns_AtomicUint32LoadRelaxed(&poolPtr->wqueue.wait.num);
+    logPtr->reason = 0u;
 
     /*
      * Create an additional connection thread when:
@@ -516,14 +514,17 @@ neededAdditionalConnectionThreads(const ConnPool *poolPtr, int waiting,
 
         if (wantCreate) {
             if (poolPtr->threads.current < poolPtr->threads.min) {
-                *reasonPtr |= CONN_CREATE_BELOW_MINIMUM;
+                logPtr->reason |= CONN_CREATE_BELOW_MINIMUM;
             }
             if (waiting > poolPtr->wqueue.lowwatermark) {
-                *reasonPtr |= CONN_CREATE_ABOVE_LOW_WATERMARK;
+                logPtr->reason |= CONN_CREATE_ABOVE_LOW_WATERMARK;
             }
             if (poolPtr->threads.creating != 0) {
-                *reasonPtr |= CONN_CREATE_OVERLAP_HIGH_WATERMARK;
+                logPtr->reason |= CONN_CREATE_OVERLAP_HIGH_WATERMARK;
             }
+            logPtr->waiting = waiting;
+            logPtr->current = poolPtr->threads.current++;
+            poolPtr->threads.creating++;
         }
     }
 
@@ -553,7 +554,6 @@ neededAdditionalConnectionThreads(const ConnPool *poolPtr, int waiting,
 
 void
 NsEnsureRunningConnectionThreads(const NsServer *servPtr, ConnPool *poolPtr) {
-    int                 waiting;
     bool                create;
     ConnThreadCreateLog createLog = {
         .caller = "NsEnsureRunningConnectionThreads",
@@ -571,15 +571,7 @@ NsEnsureRunningConnectionThreads(const NsServer *servPtr, ConnPool *poolPtr) {
     }
 
     Ns_MutexLock(&poolPtr->threads.lock);
-    waiting = (int)Ns_AtomicUint32LoadRelaxed(&poolPtr->wqueue.wait.num);
-    create = neededAdditionalConnectionThreads(poolPtr, waiting, &createLog.reason);
-
-    if (create) {
-        createLog.current = poolPtr->threads.current++;
-        createLog.waiting = waiting;
-        poolPtr->threads.creating++;
-    }
-
+    create = ReserveConnThread(poolPtr, &createLog);
     Ns_MutexUnlock(&poolPtr->threads.lock);
 
     if (create) {
@@ -706,7 +698,6 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
 
     if (likely(connPtr != NULL)) {
         const unsigned int deliveryFlag = sockPtr->flags & NS_CONN_DELIVERY_TRACKED;
-        int                waiting;
 
         /*
          * We have got a free connPtr from the pool. Initialize the
@@ -717,7 +708,6 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
 
         Ns_MutexLock(&servPtr->pools.lock);
         connPtr->id = servPtr->pools.nextconnid++;
-        poolPtr->stats.processed++;
         Ns_MutexUnlock(&servPtr->pools.lock);
 
         connPtr->requestQueueTime     = *nowPtr;
@@ -741,22 +731,8 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
         connPtr->rateLimit            = poolPtr->rate.defaultConnectionLimit;
 
         /*
-         * Reset members of sockPtr, which have been passed to connPtr.
-         */
-        sockPtr->acceptTime.sec       = 0;
-        sockPtr->location             = NULL;
-
-        if ((sockPtr->drvPtr->opts & NS_DRIVER_QUIC) != 0u) {
-            sockPtr->flags = deliveryFlag;
-        } else {
-            assert(deliveryFlag == 0u);
-            sockPtr->flags = 0u;
-        }
-
-        /*
-         * Log request limits and legacy requests once admission is guaranteed
-         * and before
-         * handing ownership of the request to a connection thread.
+         * Log diagnostics before taking the handoff mutex. The driver
+         * still owns the request until the final admission check.
          */
         if (sockPtr->reqPtr != NULL) {
             const Request *reqPtr = sockPtr->reqPtr;
@@ -785,6 +761,35 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
          */
         Ns_MutexLock(&poolPtr->tqueue.lock);
 
+        /*
+         * Shutdown may have started while preparing the connection.
+         * Serialize admission with WakeupConnThreads and leave the socket
+         * intact for the caller on rejection.
+         */
+        if (unlikely(Ns_AtomicUint32LoadAcquire(&servPtr->pools.shutdown) != 0u)) {
+            Ns_MutexUnlock(&poolPtr->tqueue.lock);
+            connPtr->sockPtr = NULL;
+            connPtr->location = NULL;
+            Ns_MutexLock(&poolPtr->wqueue.lock);
+            connPtr->nextPtr = poolPtr->wqueue.freePtr;
+            poolPtr->wqueue.freePtr = connPtr;
+            Ns_MutexUnlock(&poolPtr->wqueue.lock);
+            return NS_ERROR;
+        }
+
+        /*
+         * Reset members of sockPtr, which have been passed to connPtr.
+         */
+        sockPtr->acceptTime.sec       = 0;
+        sockPtr->location             = NULL;
+
+        if ((sockPtr->drvPtr->opts & NS_DRIVER_QUIC) != 0u) {
+            sockPtr->flags = deliveryFlag;
+        } else {
+            assert(deliveryFlag == 0u);
+            sockPtr->flags = 0u;
+        }
+
         argPtr = poolPtr->tqueue.nextPtr;
         if (argPtr != NULL) {
 
@@ -796,24 +801,6 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
             argPtr->connPtr = connPtr;
             Ns_DListAppend(&connPtr->poolPtr->inuse, connPtr);
             Ns_AtomicUint32StoreRelease(&argPtr->state, (uint32_t)connThread_assigned);
-        }
-
-        if (argPtr != NULL) {
-            Ns_MutexUnlock(&poolPtr->tqueue.lock);
-            /*
-             * An idle thread was selected and its connection was published
-             * under tqueue.lock. Check whether the pool should nevertheless
-             * create an additional connection thread.
-             */
-            Ns_MutexLock(&poolPtr->threads.lock);
-            waiting = (int)Ns_AtomicUint32LoadRelaxed(&poolPtr->wqueue.wait.num);
-            create = neededAdditionalConnectionThreads(poolPtr, waiting, &createLog.reason);
-            if (create) {
-                createLog.current = poolPtr->threads.current;
-                createLog.waiting = waiting;
-            }
-            Ns_MutexUnlock(&poolPtr->threads.lock);
-
         } else {
             /*
              * There is no connection thread ready, so we add the
@@ -835,18 +822,16 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
                 poolPtr->wqueue.wait.peak = depth;
             }
             Ns_MutexUnlock(&poolPtr->wqueue.lock);
-            Ns_MutexUnlock(&poolPtr->tqueue.lock);
-
-            Ns_MutexLock(&poolPtr->threads.lock);
-            poolPtr->stats.queued++;
-            waiting = (int)Ns_AtomicUint32LoadRelaxed(&poolPtr->wqueue.wait.num);
-            create = neededAdditionalConnectionThreads(poolPtr, waiting, &createLog.reason);
-            if (create) {
-                createLog.current = poolPtr->threads.current;
-                createLog.waiting = waiting;
-            }
-            Ns_MutexUnlock(&poolPtr->threads.lock);
         }
+        Ns_MutexUnlock(&poolPtr->tqueue.lock);
+
+        Ns_MutexLock(&poolPtr->threads.lock);
+        poolPtr->stats.processed++;
+        if (argPtr == NULL) {
+            poolPtr->stats.queued++;
+        }
+        create = ReserveConnThread(poolPtr, &createLog);
+        Ns_MutexUnlock(&poolPtr->threads.lock);
     }
 
     if (unlikely(connPtr == NULL)) {
@@ -988,12 +973,6 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
     }
 
     if (create) {
-
-        Ns_MutexLock(&poolPtr->threads.lock);
-        poolPtr->threads.current ++;
-        poolPtr->threads.creating ++;
-        Ns_MutexUnlock(&poolPtr->threads.lock);
-
         createLog.dispatch = argPtr != NULL ? "idle-thread" : "waiting-queue";
 
         CreateConnThread(poolPtr, &createLog);
@@ -1046,18 +1025,23 @@ WalkCallback(Tcl_DString *dsPtr, void *arg)
 static int
 SetPoolAttribute(Tcl_Interp *interp, TCL_SIZE_T nargs, ConnPool *poolPtr, int *valuePtr, int value) {
 
+    Ns_MutexLock(&poolPtr->threads.lock);
     if (nargs == 1) {
-        Ns_MutexLock(&poolPtr->threads.lock);
+        /* The other limit may have changed while Tcl parsed the argument. */
+        if ((valuePtr == &poolPtr->threads.max && value < poolPtr->threads.min)
+            || (valuePtr == &poolPtr->threads.min && value > poolPtr->threads.max)) {
+            Ns_MutexUnlock(&poolPtr->threads.lock);
+            Tcl_SetObjResult(interp, Tcl_NewStringObj("minthreads exceeds maxthreads", -1));
+            return TCL_ERROR;
+        }
         *valuePtr = value;
-        Ns_MutexUnlock(&poolPtr->threads.lock);
     } else {
-        /*
-         * Called without an argument, just return the current setting.
-         */
         assert(nargs == 0);
+        value = *valuePtr;
     }
+    Ns_MutexUnlock(&poolPtr->threads.lock);
 
-    Tcl_SetObjResult(interp, Tcl_NewIntObj(*valuePtr));
+    Tcl_SetObjResult(interp, Tcl_NewIntObj(value));
     return TCL_OK;
 }
 
@@ -1083,7 +1067,7 @@ ServerMaxThreadsObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SI
                        ConnPool *poolPtr, TCL_SIZE_T nargs)
 {
     int               result = TCL_OK, value = 0;
-    Ns_ObjvValueRange range = {poolPtr->threads.min, poolPtr->wqueue.maxconns};
+    Ns_ObjvValueRange range = {1, poolPtr->wqueue.maxconns};
     Ns_ObjvSpec       args[] = {
         {"?value",   Ns_ObjvInt, &value, &range},
         {NULL, NULL, NULL, NULL}
@@ -1092,6 +1076,10 @@ ServerMaxThreadsObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SI
     NS_NONNULL_ASSERT(interp != NULL);
     NS_NONNULL_ASSERT(objv != NULL);
     NS_NONNULL_ASSERT(poolPtr != NULL);
+
+    Ns_MutexLock(&poolPtr->threads.lock);
+    range.minValue = poolPtr->threads.min;
+    Ns_MutexUnlock(&poolPtr->threads.lock);
 
     if (Ns_ParseObjv(NULL, args, interp, objc-nargs, objc, objv) != NS_OK) {
         result = TCL_ERROR;
@@ -1122,7 +1110,7 @@ ServerMinThreadsObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SI
                        ConnPool *poolPtr, TCL_SIZE_T nargs)
 {
     int               result = TCL_OK, value = 0;
-    Ns_ObjvValueRange range = {1, poolPtr->threads.max};
+    Ns_ObjvValueRange range = {1, 0};
     Ns_ObjvSpec       args[] = {
         {"?value", Ns_ObjvInt, &value, &range},
         {NULL, NULL, NULL, NULL}
@@ -1131,6 +1119,10 @@ ServerMinThreadsObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SI
     NS_NONNULL_ASSERT(interp != NULL);
     NS_NONNULL_ASSERT(objv != NULL);
     NS_NONNULL_ASSERT(poolPtr != NULL);
+
+    Ns_MutexLock(&poolPtr->threads.lock);
+    range.maxValue = poolPtr->threads.max;
+    Ns_MutexUnlock(&poolPtr->threads.lock);
 
     if (Ns_ParseObjv(NULL, args, interp, objc-nargs, objc, objv) != NS_OK) {
         result = TCL_ERROR;
@@ -2227,16 +2219,26 @@ NsTclServerObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tc
 
     case SConnectionsIdx:
         if (Ns_ParseObjv(NULL, NULL, interp, objc-nargs, objc, objv) == NS_OK) {
-            Tcl_SetObjResult(interp, Tcl_NewLongObj((long)poolPtr->stats.processed));
+            unsigned long processed;
+
+            Ns_MutexLock(&poolPtr->threads.lock);
+            processed = poolPtr->stats.processed;
+            Ns_MutexUnlock(&poolPtr->threads.lock);
+            Tcl_SetObjResult(interp, Tcl_NewLongObj((long)processed));
             result = TCL_OK;
         }
         break;
 
     case SStatsIdx:
         if (Ns_ParseObjv(NULL, NULL, interp, objc-nargs, objc, objv) == NS_OK) {
+            unsigned long processed;
+
+            Ns_MutexLock(&poolPtr->threads.lock);
+            processed = poolPtr->stats.processed;
+            Ns_MutexUnlock(&poolPtr->threads.lock);
             Tcl_DStringInit(dsPtr);
 
-            Ns_DStringPrintf(dsPtr, "requests %lu ", poolPtr->stats.processed);
+            Ns_DStringPrintf(dsPtr, "requests %lu ", processed);
             Ns_DStringPrintf(dsPtr, "spools %lu ", poolPtr->stats.spool);
             Ns_DStringPrintf(dsPtr, "queued %lu ", poolPtr->stats.queued);
             Ns_DStringPrintf(dsPtr, "dropped %lu ", poolPtr->stats.dropped);
@@ -2428,7 +2430,8 @@ WakeupConnThreads(ConnPool *poolPtr) {
      * A slot changing state before we signal needs at most a harmless
      * spurious wakeup; no queue links or connection fields are accessed.
      */
-    for (i = 0; i < poolPtr->threads.max; i++) {
+    /* Reducing maxthreads does not move or retire existing slots. */
+    for (i = 0; i < poolPtr->wqueue.maxconns; i++) {
         ConnThreadArg *argPtr = &poolPtr->tqueue.args[i];
 
         if (Ns_AtomicUint32LoadAcquire(&argPtr->state) == connThread_idle) {
@@ -2455,7 +2458,6 @@ WakeupConnThreads(ConnPool *poolPtr) {
  *
  *----------------------------------------------------------------------
  */
-
 void
 NsStopServer(NsServer *servPtr)
 {
@@ -2492,7 +2494,8 @@ NsWaitServer(NsServer *servPtr, const Ns_Time *toPtr)
             Ns_MutexLock(&poolPtr->threads.lock);
             running = (poolPtr->threads.current > 0);
             Ns_MutexUnlock(&poolPtr->threads.lock);
-            if (!running && Ns_AtomicUint32LoadRelaxed(&poolPtr->wqueue.wait.num) == 0u) {
+            if (!running
+                && Ns_AtomicUint32LoadRelaxed(&poolPtr->wqueue.wait.num) == 0u) {
                 break;
             }
             status = Ns_CondTimedWait(&poolPtr->wqueue.cond,
@@ -2513,7 +2516,7 @@ NsWaitServer(NsServer *servPtr, const Ns_Time *toPtr)
     }
 }
 
-
+
 /*
  *----------------------------------------------------------------------
  *
@@ -2529,7 +2532,6 @@ NsWaitServer(NsServer *servPtr, const Ns_Time *toPtr)
  *
  *----------------------------------------------------------------------
  */
-
 void
 NsConnArgProc(Tcl_DString *dsPtr, const void *arg)
 {
@@ -2615,7 +2617,7 @@ NsConnThread(void *arg)
     Driver        *lastDrvPtr = NULL;
     Ns_Time        wait, *timePtr = &wait;
     uintptr_t      threadId;
-    bool           duringShutdown, fromQueue;
+    bool           duringShutdown, fromQueue, retiring = NS_FALSE;
     int            cpt, ncons;
     Ns_ReturnCode  status = NS_OK;
     Ns_Time        timeout;
@@ -2773,39 +2775,30 @@ NsConnThread(void *arg)
                  */
                 status = Ns_CondTimedWait(&argPtr->cond, &argPtr->lock, timePtr);
 
+                /*
+                 * Dispatch publishes the assignment under tqueue.lock.
+                 * Check its atomic state even on a timeout.
+                 */
+                if (Ns_AtomicUint32LoadAcquire(&argPtr->state) == connThread_assigned) {
+                    break;
+                }
                 if (unlikely(status == NS_TIMEOUT)) {
-                    Ns_Log(Debug, "TIMEOUT");
-                    if (unlikely(argPtr->connPtr != NULL)) {
-                        /*
-                         * This should not happen: we had a timeout, but there
-                         * is a connection to be handled; when a connection
-                         * comes in, we get signaled and should see therefore
-                         * no timeout.  Maybe the signal was lost?
-                         */
-                        Ns_Log(Warning, "broadcast signal lost, resuming after timeout");
-                        status = NS_OK;
-
-                    } else if (poolPtr->threads.current <= poolPtr->threads.min) {
-                        /*
-                         * We have a timeout, but we should not reduce the
-                         * number of threads below min-threads.
-                         */
+                    /*
+                     * Count each idle departure once. A starting thread
+                     * may still fail to obtain a slot. Keep retiring workers
+                     * in current until the normal exit and join protocol.
+                     */
+                    Ns_MutexLock(threadsLockPtr);
+                    if (poolPtr->threads.current - poolPtr->threads.creating
+                        - poolPtr->threads.retiring > poolPtr->threads.min) {
+                        poolPtr->threads.retiring++;
+                        retiring = NS_TRUE;
+                    }
+                    Ns_MutexUnlock(threadsLockPtr);
+                    if (!retiring) {
                         NsIdleCallback(servPtr);
                         continue;
-
-                    } else {
-                        /*
-                         * We have a timeout, and the thread can exit.
-                         */
-                        Ns_Log(Debug, "We have a timeout, and the thread can exit");
-                        break;
                     }
-                }
-
-                if (likely(argPtr->connPtr != NULL)) {
-                    /*
-                     * We got something to do; therefore, leave this loop.
-                     */
                     break;
                 }
 
@@ -2874,14 +2867,21 @@ NsConnThread(void *arg)
             }
 
             Ns_MutexLock(threadsLockPtr);
-            poolPtr->threads.idle --;
+            poolPtr->threads.idle--;
+            if (retiring && connPtr != NULL) {
+                /* A late assignment cancels the idle departure. */
+                poolPtr->threads.retiring--;
+                retiring = NS_FALSE;
+            }
             Ns_MutexUnlock(threadsLockPtr);
 
-            if (Ns_AtomicUint32LoadAcquire(&servPtr->pools.shutdown) != 0u) {
-                exitMsg = "shutdown pending";
-                break;
-            } else if (status == NS_TIMEOUT) {
-                exitMsg = "idle thread terminates";
+            /*
+             * The dispatcher may have assigned a connection before we
+             * unlinked ourselves. Finish that handoff even on shutdown.
+             */
+            if (connPtr == NULL) {
+                exitMsg = Ns_AtomicUint32LoadAcquire(&servPtr->pools.shutdown) != 0u
+                    ? "shutdown pending" : "idle thread terminates";
                 break;
             }
         }
@@ -3077,6 +3077,9 @@ NsConnThread(void *arg)
          * threads).
          */
         Ns_MutexLock(threadsLockPtr);
+        if (retiring) {
+            poolPtr->threads.retiring--;
+        }
         poolPtr->threads.current--;
         wakeup = (poolPtr->threads.current < poolPtr->threads.min);
         Ns_MutexUnlock(threadsLockPtr);
@@ -3650,7 +3653,8 @@ CreateConnThread(ConnPool *poolPtr, const ConnThreadCreateLog *logPtr)
      * is usually short...
      */
     Ns_MutexLock(&poolPtr->tqueue.lock);
-    for (i = 0; likely(i < poolPtr->threads.max); i++) {
+    /* The reservation limits concurrency. Slot capacity is immutable. */
+    for (i = 0; likely(i < poolPtr->wqueue.maxconns); i++) {
         if (Ns_AtomicUint32LoadAcquire(&poolPtr->tqueue.args[i].state) == connThread_free) {
             argPtr = &(poolPtr->tqueue.args[i]);
             break;
@@ -3674,13 +3678,22 @@ CreateConnThread(ConnPool *poolPtr, const ConnThreadCreateLog *logPtr)
     } else {
         Ns_MutexUnlock(&poolPtr->tqueue.lock);
 
+        /*
+         * A reservation counts as a live worker in NsWaitServer. Roll it
+         * back under the same locks as worker exit and wake the waiter.
+         */
+        Ns_MutexLock(&poolPtr->servPtr->pools.lock);
         Ns_MutexLock(&poolPtr->threads.lock);
-        poolPtr->threads.current --;
-        poolPtr->threads.creating --;
+        poolPtr->threads.current--;
+        poolPtr->threads.creating--;
         Ns_MutexUnlock(&poolPtr->threads.lock);
+        if (Ns_AtomicUint32LoadAcquire(&poolPtr->servPtr->pools.shutdown) != 0u) {
+            Ns_CondSignal(&poolPtr->wqueue.cond);
+        }
+        Ns_MutexUnlock(&poolPtr->servPtr->pools.lock);
 
         Ns_Log(Debug, "Cannot create additional connection thread in pool '%s', "
-               "maxthreads (%d) are running", poolPtr->pool, i);
+               "no free slot among %d allocated slots", poolPtr->pool, i);
     }
 }
 
