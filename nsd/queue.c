@@ -3222,6 +3222,7 @@ ConnRun(Conn *connPtr)
     connPtr->contentLength = connPtr->reqPtr->length;
 
     connPtr->nContentSent = 0u;
+    connPtr->peerAborted = NS_FALSE;
     connPtr->responseStatus = 200;
     connPtr->responseLength = -1;  /* -1 == unknown (stream), 0 == zero bytes. */
     connPtr->recursionCount = 0;
@@ -3396,14 +3397,31 @@ ConnRun(Conn *connPtr)
     } else {
         NsAddNslogEntry(sockPtr, connPtr->responseStatus, conn, NULL);
 
-        Ns_Log(Notice,
-               "skipping NS_FILTER_TRACE: %s returned %s; "
-               "HTTP status %d; connection %s; URL %s",
-               processingStage,
-               Ns_ReturnCodeString(status),
-               connPtr->responseStatus,
-               connPtr->idstr,
-               connPtr->request.url);
+        /*
+         * A client that goes away while the response is being sent makes
+         * the request handler fail. This is routine (aborted downloads,
+         * crawlers), so log it only at the request debug level. Every
+         * other failure is kept at Notice, since it may be an application
+         * error.
+         */
+        if (status == NS_ERROR && NsConnPeerAborted(connPtr)) {
+            Ns_Log(Ns_LogRequestDebug,
+                   "skipping NS_FILTER_TRACE: client disconnected during %s; "
+                   "HTTP status %d; connection %s; URL %s",
+                   processingStage,
+                   connPtr->responseStatus,
+                   connPtr->idstr,
+                   connPtr->request.url);
+        } else {
+            Ns_Log(Notice,
+                   "skipping NS_FILTER_TRACE: %s returned %s; "
+                   "HTTP status %d; connection %s; URL %s",
+                   processingStage,
+                   Ns_ReturnCodeString(status),
+                   connPtr->responseStatus,
+                   connPtr->idstr,
+                   connPtr->request.url);
+        }
     }
 
     if (measureOverload) {

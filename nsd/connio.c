@@ -793,14 +793,23 @@ Ns_ConnClose(Ns_Conn *conn)
         if ((connPtr->flags & NS_CONN_STREAM) != 0u
             && ((connPtr->flags & NS_CONN_CHUNK) != 0u
                 || (connPtr->compress > 0)
-                )) {
+                )
+            && !NsConnPeerAborted(connPtr)) {
             /*
              * Streaming:
              *   In chunked mode, write the end-of-content trailer.
              *   If compressing, write the gzip footer.
+             *   Skip this when the client is gone: the write would fail
+             *   (with TLS, as an unrelated "bad length" error).
              */
             (void) Ns_ConnWriteVChars(conn, NULL, 0, NS_CONN_STREAM_CLOSE);
         }
+
+        /*
+         * Remember whether the client went away before the socket is
+         * released, for the logging in ConnRun.
+         */
+        connPtr->peerAborted = NsConnPeerAborted(connPtr);
 
         /*
          * Close the connection to the client either here or in the

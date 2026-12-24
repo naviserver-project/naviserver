@@ -627,9 +627,13 @@ NsAdpFlush(NsInterp *itPtr, bool doStream)
         if (result != TCL_OK && (flags & ADP_AUTOABORT) != 0u) {
             Tcl_AddErrorInfo(interp, "\n    abort exception raised");
 
-            if (connectionFlushError) {
+            if (connectionFlushError && NsConnPeerAborted((const Conn *)conn)) {
+                /*
+                 * The client went away during output: routine, not an
+                 * application error.
+                 */
                 Ns_Log(Ns_LogRequestDebug,
-                       "%s: ADP output aborted after connection flush failure",
+                       "%s: ADP output aborted after client disconnect",
                        NsConnIdStr(conn));
             } else {
                 NsAdpLogError(itPtr);

@@ -263,7 +263,12 @@ SockSend(Ns_Sock *sock, const struct iovec *bufs, int nbufs, unsigned int flags)
     decork = Ns_SockCork(sock, NS_TRUE);
 
     sent = Ns_SockSendBufsEx(sock->sock, bufs, nbufs, flags, &errorCode);
-    Ns_SockSetSendErrno(sock, errorCode);
+    /*
+     * Record the error code only for a failed send. After a successful
+     * send, errno is not meaningful and could be left over from an earlier
+     * failure.
+     */
+    Ns_SockSetSendErrno(sock, sent == -1 ? errorCode : 0u);
 
     if (decork) {
         Ns_SockCork(sock, NS_FALSE);
