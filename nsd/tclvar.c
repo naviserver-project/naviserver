@@ -39,7 +39,7 @@ typedef struct Array {
     Bucket        *bucketPtr; /* Array bucket. */
     Tcl_HashEntry *entryPtr;  /* Entry in bucket array table. */
     Tcl_HashTable  vars;      /* Table of variables. */
-    long           locks;     /* Number of array locks */
+    Ns_AtomicUint64 locks;    /* Successful lookups, including concurrent readers. */
 } Array;
 
 
@@ -636,6 +636,7 @@ NsTclNsvUnsetObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp,
                  * Free the actual array data structure and invalidate the
                  * Tcl_Obj.
                  */
+                Ns_AtomicUint64Destroy(&arrayPtr->locks);
                 ns_free(arrayPtr);
                 Ns_TclSetTwoPtrValue(arrayObj, NULL, NULL, NULL);
             }
@@ -1667,6 +1668,10 @@ Ns_VarUnset(const char *server, const char *array, const char *keyString)
                 Tcl_DeleteHashEntry(arrayPtr->entryPtr);
             }
             UnlockArray(arrayPtr);
+            if (status == NS_OK && keyString == NULL) {
+                Ns_AtomicUint64Destroy(&arrayPtr->locks);
+                ns_free(arrayPtr);
+            }
         }
     }
     return status;
@@ -1750,7 +1755,7 @@ GetArray(Bucket *bucketPtr, const char *arrayName, bool create) {
             arrayPtr = Tcl_GetHashValue(hPtr);
         } else {
             arrayPtr = ns_malloc(sizeof(Array));
-            arrayPtr->locks = 0;
+            Ns_AtomicUint64Init(&arrayPtr->locks, 0u);
             arrayPtr->bucketPtr = bucketPtr;
             arrayPtr->entryPtr = hPtr;
             Tcl_InitHashTable(&arrayPtr->vars, TCL_STRING_KEYS);
@@ -1768,7 +1773,11 @@ GetArray(Bucket *bucketPtr, const char *arrayName, bool create) {
         }
         arrayPtr = Tcl_GetHashValue(hPtr);
     }
-    arrayPtr->locks++;
+    /*
+     * A shared bucket lock permits concurrent lookups.  This statistic
+     * does not publish any array contents.
+     */
+    (void)Ns_AtomicUint64FetchAddRelaxed(&arrayPtr->locks, 1u);
 
     return arrayPtr;
 }
@@ -2149,12 +2158,14 @@ NsTclNsvBucketObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc,
             hPtr = Tcl_FirstHashEntry(&bucketPtr->arrays, &search);
             while (hPtr != NULL) {
                 const char  *keyString = Ns_TclGetHashKeyString(&bucketPtr->arrays, hPtr);
-                const Array *arrayPtr  = Tcl_GetHashValue(hPtr);
+                Array       *arrayPtr  = Tcl_GetHashValue(hPtr);
                 Tcl_Obj     *elemObj   = Tcl_NewListObj(0, NULL);
 
                 result = Tcl_ListObjAppendElement(interp, elemObj, Tcl_NewStringObj(keyString, TCL_INDEX_NONE));
                 if (likely(result == TCL_OK)) {
-                    result = Tcl_ListObjAppendElement(interp, elemObj, Tcl_NewLongObj(arrayPtr->locks));
+                    const uint64_t locks = Ns_AtomicUint64LoadRelaxed(&arrayPtr->locks);
+
+                    result = Tcl_ListObjAppendElement(interp, elemObj, Tcl_NewWideIntObj((Tcl_WideInt)locks));
                 }
                 if (likely(result == TCL_OK)) {
                     result = Tcl_ListObjAppendElement(interp, listObj, elemObj);
