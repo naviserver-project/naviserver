@@ -548,7 +548,13 @@ set statsTestCode [catch {
         set sample [nsv_get ns_stats pair]
         dict incr sample timestamp
         nsv_set ns_stats pair $sample
-        ns_stats history save
+        # The trigger deliberately aborts this write.
+        set previousErrorSeverity [ns_logctl severity error false]
+        try {
+            ns_stats history save
+        } finally {
+            ns_logctl severity error $previousErrorSeverity
+        }
         set db [ns_db gethandle ns_stats_test]
         try {
             list [dict get [ns_stats history status] failures] \

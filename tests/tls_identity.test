@@ -199,20 +199,32 @@ proc tlsIdentityProxyStop {fixture} {
 test tls-identity-proxy-1 {HTTPS CONNECT tunnel performs TLS and identity checking} \
     -constraints {tlsIdentityServer} -setup {
     set fixture {}
+    # The relay can see a peer reset when the tunnel closes.
+    set previousErrorSeverity [ns_logctl severity error false]
     set fixture [tlsIdentityProxyStart]
 } -body {
     dict get [ns_http run -timeout 10s -hostname localhost -proxy [lindex $fixture 2] \
                   [ns_config test tls_listenurl]/123] status
-} -cleanup {tlsIdentityProxyStop $fixture} -result 200
+} -cleanup {
+    catch {tlsIdentityProxyStop $fixture} result options
+    ns_logctl severity error $previousErrorSeverity
+    return -options $options $result
+} -result 200
 
 test tls-identity-proxy-2 {HTTPS CONNECT rejects a mismatching target identity} \
     -constraints {tlsIdentityServer} -setup {
     set fixture {}
+    # The relay can see a peer reset when the tunnel closes.
+    set previousErrorSeverity [ns_logctl severity error false]
     set fixture [tlsIdentityProxyStart]
 } -body {
     ns_http run -timeout 10s -hostname not-in-certificate.example -proxy [lindex $fixture 2] \
         [ns_config test tls_listenurl]/123
-} -cleanup {tlsIdentityProxyStop $fixture} -returnCodes error -match glob -result {*mismatch*}
+} -cleanup {
+    catch {tlsIdentityProxyStop $fixture} result options
+    ns_logctl severity error $previousErrorSeverity
+    return -options $options $result
+} -returnCodes error -match glob -result {*mismatch*}
 
 # A trusted DNS-only certificate must NOT authenticate a numeric URL.
 # This fixture exercises the default identity, without a -hostname override.

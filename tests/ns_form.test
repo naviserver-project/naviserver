@@ -5,6 +5,13 @@ namespace import -force ::tcltest::*
 
 ::tcltest::configure {*}$argv
 
+# The form-probe tests assert on log records emitted by HTTP worker threads.
+source [file join [file dirname [info script]] quiet-logging.tcl]
+if {[::tcltest::runQuietLoggingTests [info script] $argv]} {
+    ::tcltest::cleanupTests
+    return
+}
+
 #######################################################################################
 #  test ns_queryexists
 #######################################################################################

@@ -78,7 +78,15 @@ test prepared-transaction {prepared rows require a caller-owned transaction} -co
     ns_db dml $preparedHandle ROLLBACK
     catch {ns_db batchinsert $preparedHandle -table prepared_rows -schema $preparedSchema {{1 x 1 00}}} m o
     lrange [dict get $o -errorcode] 0 2
-} -cleanup preparedEnd -result {NS_DB BATCH TRANSACTION_REQUIRED}
+} -cleanup {
+    # The body already ended the transaction. The shared cleanup retries it.
+    set previousErrorSeverity [ns_logctl severity error false]
+    try {
+        preparedEnd
+    } finally {
+        ns_logctl severity error $previousErrorSeverity
+    }
+} -result {NS_DB BATCH TRANSACTION_REQUIRED}
 test prepared-rollback {late conversion failure leaves rollback and retry with the caller} -constraints preparedRows -setup preparedBegin -body {
     set failed [catch {ns_db batchinsert $preparedHandle -table prepared_rows -schema $preparedSchema {{1 good 1 00} {2 bad Inf 00}}}]
     ns_db dml $preparedHandle ROLLBACK
