@@ -24,6 +24,7 @@ static void ConsumeWorker(void *arg) NS_GNUC_NONNULL(1);
 typedef struct Counters {
     Ns_AtomicUint32 count32;
     Ns_AtomicUint32 remaining;
+    Ns_AtomicUint32 boundedRemaining;
     Ns_AtomicUint64 count64;
 } Counters;
 
@@ -32,6 +33,7 @@ typedef struct CountResult {
     uint64_t sum32;
     uint64_t sum64;
     uint64_t sumRemaining;
+    uint64_t boundedDecrements;
 } CountResult;
 
 typedef struct Publication {
@@ -82,6 +84,9 @@ CountWorker(void *arg)
         result->sum64 += Ns_AtomicUint64FetchAddRelaxed(&result->counters->count64, 1u)
             - (UINT64_C(1) << 40);
         result->sumRemaining += Ns_AtomicUint32FetchSubAcqRel(&result->counters->remaining, 1u);
+        if (Ns_AtomicUint32DecrIfPositiveRelaxed(&result->counters->boundedRemaining)) {
+            result->boundedDecrements++;
+        }
     }
 }
 
@@ -193,7 +198,7 @@ main(int argc, char **argv)
     Publication publication = {0};
     Ns_Thread threads[WORKERS], producer, consumer;
     uint64_t n = WORKERS * ITERATIONS;
-    uint64_t sum32 = 0u, sum64 = 0u, sumRemaining = 0u;
+    uint64_t sum32 = 0u, sum64 = 0u, sumRemaining = 0u, boundedDecrements = 0u;
     unsigned int i;
 
     (void)argc;
@@ -208,6 +213,8 @@ main(int argc, char **argv)
     CHECK(Ns_AtomicUint32ExchangeRelaxed(&value32, UINT32_C(0x80000000)) == 1u);
     CHECK(Ns_AtomicUint32FetchSubAcqRel(&value32, UINT32_C(0x80000000)) == UINT32_C(0x80000000));
     CHECK(Ns_AtomicUint32LoadAcquire(&value32) == 0u);
+    CHECK(!Ns_AtomicUint32DecrIfPositiveRelaxed(&value32));
+    CHECK(Ns_AtomicUint32LoadRelaxed(&value32) == 0u);
     Ns_AtomicUint32StoreRelaxed(&value32, UINT32_C(0x80000000));
     CHECK(Ns_AtomicUint32FetchOrRelaxed(&value32, 3u) == UINT32_C(0x80000000));
     CHECK(Ns_AtomicUint32FetchAndRelaxed(&value32, 3u) == UINT32_C(0x80000003));
@@ -216,6 +223,8 @@ main(int argc, char **argv)
     CHECK(Ns_AtomicUint32LoadAcquire(&value32) == 6u);
     Ns_AtomicUint32StoreRelease(&value32, UINT32_MAX);
     CHECK(Ns_AtomicUint32LoadAcquire(&value32) == UINT32_MAX);
+    CHECK(Ns_AtomicUint32DecrIfPositiveRelaxed(&value32));
+    CHECK(Ns_AtomicUint32LoadRelaxed(&value32) == UINT32_MAX - 1u);
 #ifdef NS_ATOMIC_MUTEX_FALLBACK
     CHECK(value32.lock != NULL);
     CHECK(strcmp(Ns_MutexGetName(&value32.lock), "atomic") == 0);
@@ -242,6 +251,7 @@ main(int argc, char **argv)
 
     Ns_AtomicUint32Init(&counters.count32, 0u);
     Ns_AtomicUint32Init(&counters.remaining, (uint32_t)n);
+    Ns_AtomicUint32Init(&counters.boundedRemaining, (uint32_t)(n / 2u));
     Ns_AtomicUint64Init(&counters.count64, UINT64_C(1) << 40);
     for (i = 0; i < WORKERS; ++i) {
         results[i].counters = &counters;
@@ -252,6 +262,7 @@ main(int argc, char **argv)
         sum32 += results[i].sum32;
         sum64 += results[i].sum64;
         sumRemaining += results[i].sumRemaining;
+        boundedDecrements += results[i].boundedDecrements;
     }
     CHECK(Ns_AtomicUint32LoadRelaxed(&counters.count32) == n);
     CHECK(Ns_AtomicUint64LoadRelaxed(&counters.count64) == (UINT64_C(1) << 40) + n);
@@ -259,8 +270,11 @@ main(int argc, char **argv)
     CHECK(sum32 == n * (n - 1u) / 2u);
     CHECK(sum64 == sum32);
     CHECK(sumRemaining == n * (n + 1u) / 2u);
+    CHECK(boundedDecrements == n / 2u);
+    CHECK(Ns_AtomicUint32LoadRelaxed(&counters.boundedRemaining) == 0u);
     Ns_AtomicUint32Destroy(&counters.count32);
     Ns_AtomicUint32Destroy(&counters.remaining);
+    Ns_AtomicUint32Destroy(&counters.boundedRemaining);
     Ns_AtomicUint64Destroy(&counters.count64);
 
     for (unsigned int wide = 0u; wide < 2u; wide++) {

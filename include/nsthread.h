@@ -1481,6 +1481,7 @@ NS_EXTERN uint32_t Ns_AtomicUint32FetchOrRelease(Ns_AtomicUint32 *atomicPtr, uin
 NS_EXTERN uint32_t Ns_AtomicUint32FetchAndRelease(Ns_AtomicUint32 *atomicPtr, uint32_t mask) NS_GNUC_NONNULL(1);
 NS_EXTERN uint32_t Ns_AtomicUint32FetchAddRelaxed(Ns_AtomicUint32 *atomicPtr, uint32_t value) NS_GNUC_NONNULL(1);
 NS_EXTERN uint32_t Ns_AtomicUint32FetchSubAcqRel(Ns_AtomicUint32 *atomicPtr, uint32_t value) NS_GNUC_NONNULL(1);
+NS_EXTERN bool     Ns_AtomicUint32DecrIfPositiveRelaxed(Ns_AtomicUint32 *atomicPtr) NS_GNUC_NONNULL(1);
 
 NS_EXTERN void     Ns_AtomicUint64Init(Ns_AtomicUint64 *atomicPtr, uint64_t value) NS_GNUC_NONNULL(1);
 NS_EXTERN void     Ns_AtomicUint64Destroy(Ns_AtomicUint64 *atomicPtr) NS_GNUC_NONNULL(1);

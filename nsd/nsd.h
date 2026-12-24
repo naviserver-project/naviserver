@@ -478,8 +478,8 @@ typedef struct {
     int                 rateLimit;      /* Limit transmission rate in KB/s for a writer job */
     NsWriterStreamState doStream;       /* Activate writer for HTML streaming */
     struct {
-        size_t queued;   /* Writer jobs queued for a writer thread but not yet active. */
-        size_t writing;  /* Writer jobs currently active in writer threads. */
+        Ns_AtomicUint32 queued;  /* Writer jobs queued but not yet active. */
+        Ns_AtomicUint32 writing; /* Writer jobs currently active. */
     } stats;
 } DrvWriter;
 
