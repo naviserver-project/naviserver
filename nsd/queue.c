@@ -51,7 +51,7 @@ static void AppendConn(Tcl_DString *dsPtr, const Conn *connPtr, const char *stat
 static void AppendConnList(Tcl_DString *dsPtr, const Conn *firstPtr, const char *state, bool checkforproxy)
     NS_GNUC_NONNULL(1,3);
 
-static bool ReserveConnThread(ConnPool *poolPtr, ConnThreadCreateLog *logPtr)
+static bool ReserveConnThread(ConnPool *poolPtr, ConnThreadCreateLog *logPtr, bool admitted)
     NS_GNUC_NONNULL(1,2);
 
 static void LogConnThreadCreate(const ConnPool *poolPtr, const ConnThreadCreateLog *logPtr)
@@ -432,8 +432,8 @@ LogConnThreadCreate(const ConnPool *poolPtr,
  *      Determine whether the pool should create an additional connection
  *      thread. Creation is requested when the current thread count is
  *      below the minimum or the waiting queue exceeds the low watermark,
- *      provided the maximum has not been reached and shutdown has not
- *      started.
+ *      subject to the maximum. During shutdown only a dispatcher that
+ *      already admitted work may replace the last worker to drain it.
  *
  *      Thread creation is normally serialized within the pool. When the
  *      waiting queue exceeds the high watermark, another creation may
@@ -451,7 +451,7 @@ LogConnThreadCreate(const ConnPool *poolPtr,
  *----------------------------------------------------------------------
  */
 static bool
-ReserveConnThread(ConnPool *poolPtr, ConnThreadCreateLog *logPtr)
+ReserveConnThread(ConnPool *poolPtr, ConnThreadCreateLog *logPtr, bool admitted)
 {
     bool wantCreate = NS_FALSE;
     int  waiting;
@@ -473,9 +473,7 @@ ReserveConnThread(ConnPool *poolPtr, ConnThreadCreateLog *logPtr)
      *
      * - AND the current thread count is below the maximum;
      *
-     * - AND the server's pools are not shutting down.
-     *
-     * The caller holds threads.lock.
+     * - AND shutdown has not started, except to drain admitted work.
      */
     if ((poolPtr->threads.creating == 0
          || waiting > poolPtr->wqueue.highwatermark)
@@ -483,7 +481,13 @@ ReserveConnThread(ConnPool *poolPtr, ConnThreadCreateLog *logPtr)
             || waiting > poolPtr->wqueue.lowwatermark)
         && poolPtr->threads.current < poolPtr->threads.max) {
 
-        wantCreate = (Ns_AtomicUint32LoadAcquire(&poolPtr->servPtr->pools.shutdown) == 0u);
+        /*
+         * The last worker may have left before this request was queued,
+         * and shutdown may have started between publication and reservation.
+         * NsWaitServer cannot finish while the admitted queue is nonempty.
+         */
+        wantCreate = ((admitted && waiting > 0 && poolPtr->threads.current == 0)
+                      || Ns_AtomicUint32LoadAcquire(&poolPtr->servPtr->pools.shutdown) == 0u);
 
         if (wantCreate) {
             if (poolPtr->threads.current < poolPtr->threads.min) {
@@ -545,7 +549,7 @@ NsEnsureRunningConnectionThreads(const NsServer *servPtr, ConnPool *poolPtr) {
 
     Ns_MutexLock(&poolPtr->wqueue.lock);
     Ns_MutexLock(&poolPtr->threads.lock);
-    create = ReserveConnThread(poolPtr, &createLog);
+    create = ReserveConnThread(poolPtr, &createLog, NS_FALSE);
     Ns_MutexUnlock(&poolPtr->threads.lock);
     Ns_MutexUnlock(&poolPtr->wqueue.lock);
 
@@ -717,6 +721,25 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
          * intact for the caller on rejection.
          */
         if (unlikely(Ns_AtomicUint32LoadAcquire(&servPtr->pools.shutdown) != 0u)) {
+            queued = NS_ERROR;
+        } else if (poolPtr->tqueue.nextPtr == NULL) {
+            /*
+             * A departing worker releases its slot only after joining its
+             * predecessor. If every slot is in that interval, leave ownership
+             * with the driver for retry. A free slot or a live worker suffices.
+             */
+            int i;
+
+            for (i = 0; i < poolPtr->wqueue.maxconns; ++i) {
+                if (Ns_AtomicUint32LoadAcquire(&poolPtr->tqueue.args[i].state) != connThread_dead) {
+                    break;
+                }
+            }
+            if (unlikely(i == poolPtr->wqueue.maxconns)) {
+                queued = NS_TIMEOUT;
+            }
+        }
+        if (unlikely(queued != NS_OK)) {
             Ns_MutexUnlock(&poolPtr->tqueue.lock);
             connPtr->sockPtr = NULL;
             connPtr->location = NULL;
@@ -724,7 +747,7 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
             connPtr->nextPtr = poolPtr->wqueue.freePtr;
             poolPtr->wqueue.freePtr = connPtr;
             Ns_MutexUnlock(&poolPtr->wqueue.lock);
-            return NS_ERROR;
+            return queued;
         }
 
         /*
@@ -772,7 +795,7 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
         if (argPtr == NULL) {
             poolPtr->stats.queued++;
         }
-        create = ReserveConnThread(poolPtr, &createLog);
+        create = ReserveConnThread(poolPtr, &createLog, argPtr == NULL);
         Ns_MutexUnlock(&poolPtr->threads.lock);
     }
 
@@ -2309,10 +2332,15 @@ NsWaitServer(NsServer *servPtr, const Ns_Time *toPtr)
             bool running;
 
             Ns_MutexLock(&poolPtr->threads.lock);
-            running = (poolPtr->threads.current > 0);
+            /*
+             * Keep the worker count and queue check together. A dispatcher
+             * can reserve a replacement during shutdown to drain admitted
+             * work. Do not let it start and dequeue between these reads.
+             */
+            running = (poolPtr->threads.current > 0
+                       || Ns_AtomicUint32LoadRelaxed(&poolPtr->wqueue.wait.num) != 0u);
             Ns_MutexUnlock(&poolPtr->threads.lock);
-            if (!running
-                && Ns_AtomicUint32LoadRelaxed(&poolPtr->wqueue.wait.num) == 0u) {
+            if (!running) {
                 break;
             }
             status = Ns_CondTimedWait(&poolPtr->wqueue.cond,
@@ -2421,7 +2449,7 @@ NsConnThread(void *arg)
     Conn          *connPtr = NULL;
     Ns_Time        wait, *timePtr = &wait;
     uintptr_t      threadId;
-    bool           duringShutdown, fromQueue, retiring = NS_FALSE;
+    bool           duringShutdown, fromQueue, retiring = NS_FALSE, wakeup;
     int            cpt, ncons;
     Ns_ReturnCode  status = NS_OK;
     Ns_Time        timeout;
@@ -2493,6 +2521,7 @@ NsConnThread(void *arg)
      * Start handling connections.
      */
 
+retry:
     for (;;) {
 
         /*
@@ -2795,30 +2824,43 @@ NsConnThread(void *arg)
             }
         }
     }
-    Ns_AtomicUint32StoreRelease(&argPtr->state, connThread_dead);
 
     {
-        bool wakeup;
+        int available;
 
         /*
-         * Keep the final count change, join handle and notification together
-         * under the mutex used by NsWaitServer for its condition wait.
+         * The queue and the minimum can change after the decision to exit.
+         * Serialize the final check and count change with both dispatch
+         * (tqueue.lock) and NsWaitServer (pools.lock). No worker lock is
+         * held here, and all queue publications take tqueue.lock.
          */
+        Ns_MutexLock(tqueueLockPtr);
         Ns_MutexLock(&servPtr->pools.lock);
         duringShutdown = (Ns_AtomicUint32LoadAcquire(&servPtr->pools.shutdown) != 0u);
-        /*
-         * Record the fact that this driver is exiting by decrementing the
-         * actually running threads and wakeup the driver to check against
-         * thread starvation (due to an insufficient number of connection
-         * threads).
-         */
         Ns_MutexLock(threadsLockPtr);
         if (retiring) {
             poolPtr->threads.retiring--;
         }
+
+        /*
+         * A starting thread may still fail to get a slot. Other departing
+         * workers must pass this same check before they can leave.
+         */
+        available = poolPtr->threads.current - poolPtr->threads.creating;
+        if ((retiring && !duringShutdown && available <= poolPtr->threads.min)
+            || (available <= 1 && Ns_AtomicUint32LoadRelaxed(&poolPtr->wqueue.wait.num) != 0u)) {
+            retiring = NS_FALSE;
+            Ns_AtomicUint32StoreRelease(&argPtr->state, (uint32_t)connThread_ready);
+            Ns_MutexUnlock(threadsLockPtr);
+            Ns_MutexUnlock(&servPtr->pools.lock);
+            Ns_MutexUnlock(tqueueLockPtr);
+            goto retry;
+        }
+        Ns_AtomicUint32StoreRelaxed(&argPtr->state, connThread_dead);
         poolPtr->threads.current--;
         wakeup = (poolPtr->threads.current < poolPtr->threads.min);
         Ns_MutexUnlock(threadsLockPtr);
+        Ns_MutexUnlock(tqueueLockPtr);
 
         joinThread = servPtr->pools.joinThread;
         Ns_ThreadSelf(&servPtr->pools.joinThread);
@@ -2826,15 +2868,6 @@ NsConnThread(void *arg)
             Ns_CondSignal(&poolPtr->wqueue.cond);
         }
         Ns_MutexUnlock(&servPtr->pools.lock);
-
-        /*
-         * During shutdown, we do not want to restart connection
-         * threads. The driver pointer might be already invalid.
-         */
-        if (wakeup && connPtr != NULL && !duringShutdown) {
-            assert(connPtr->drvPtr != NULL);
-            NsWakeupDriver(connPtr->drvPtr);
-        }
     }
 
     if (joinThread != NULL) {
@@ -2848,6 +2881,15 @@ NsConnThread(void *arg)
     Ns_MutexLock(tqueueLockPtr);
     Ns_AtomicUint32StoreRelease(&argPtr->state, connThread_free);
     Ns_MutexUnlock(tqueueLockPtr);
+
+    /*
+     * A retry needs a reusable slot. Shutdown may have started while
+     * joining the previous worker, so recheck before waking the driver.
+     */
+    if (wakeup && lastDrvPtr != NULL
+        && Ns_AtomicUint32LoadAcquire(&servPtr->pools.shutdown) == 0u) {
+        NsWakeupDriver(lastDrvPtr);
+    }
 
     NsLogMemoryStats("connthread before exit",
                       poolPtr, threadId, exitMsg);
