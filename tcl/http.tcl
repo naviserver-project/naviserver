@@ -17,7 +17,7 @@
 
 #
 # Simple http proxy handler.
-# All requests that start with http:// will be proxied.
+# Ordinary forwarding requires an explicit client and origin rule.
 #
 
 if {[ns_config -bool -set ns/server/[ns_info server] enablehttpproxy off]} {
@@ -28,16 +28,120 @@ if {[ns_config -bool -set ns/server/[ns_info server] enablehttpproxy off]} {
         }
         ns_register_proxy CONNECT "" ns_proxy_connect
     }
-    nsv_set ns:proxy allow [ns_config -set ns/server/[ns_info server] allowhttpproxy]
+
+    proc ns_proxy_origin {url} {
+        set parts [ns_parseurl -strict -- $url]
+        if {![dict exists $parts proto] || [dict get $parts proto] ni {http https}
+            || ![dict exists $parts host] || [dict get $parts host] eq ""
+            || [dict exists $parts userinfo] || [dict exists $parts fragment]} {
+            return ""
+        }
+        set host [dict get $parts host]
+        if {[string first : $host] >= 0 && ![ns_ip valid -type ipv6 -- $host]} {
+            return ""
+        }
+        if {[dict exists $parts port]} {
+            set port [dict get $parts port]
+            if {![string is digit -strict $port] || [string index $port 0] eq "0"
+                || [string length $port] > 5 || $port > 65535} {
+                return ""
+            }
+        }
+        set origin [ns_joinurl [dict remove $parts path tail query]]
+        if {$url ne $origin && [string first $origin/ $url] != 0} {
+            return ""
+        }
+        return $origin
+    }
+
+    proc ns_proxy_compile_rules {rules} {
+        if {[catch {llength $rules} count]} {
+            error "expected a Tcl list of client and origin pairs"
+        }
+        if {$count == 0} {
+            error "missing or empty policy"
+        }
+        set policy {}
+        set index 0
+        foreach rule $rules {
+            incr index
+            if {[catch {llength $rule} size] || $size != 2} {
+                error "rule $index requires a client and an origin"
+            }
+            lassign $rule client target
+            if {$target eq "" || [catch {ns_proxy_origin $target} origin] || $origin ne $target} {
+                error "rule $index requires an HTTP or HTTPS origin without a path, query or fragment"
+            }
+            if {[string first / $client] < 0} {
+                if {![ns_ip valid -- $client]} {
+                    error "rule $index has an invalid client IP address"
+                }
+                dict lappend policy $origin exact $client
+            } else {
+                # Require a decimal prefix before passing a network to ns_ip.
+                lassign [split $client /] address bits
+                set ipv4 [ns_ip valid -type ipv4 -- $address]
+                if {(!$ipv4 && ![ns_ip valid -type ipv6 -- $address])
+                    || $client ne "$address/$bits"
+                    || [string length $bits] > 3 || $bits eq ""
+                    || [string trim $bits 0123456789] ne ""
+                    || ([string length $bits] > 1 && [string index $bits 0] eq "0")
+                    || $bits > ($ipv4 ? 32 : 128)
+                    || [catch {ns_ip match $client $address} valid] || !$valid} {
+                    error "rule $index has an invalid client CIDR"
+                }
+                if {$bits == 0} {
+                    dict lappend policy $origin family [expr {$ipv4 ? "ipv4" : "ipv6"}]
+                } else {
+                    dict lappend policy $origin cidr $client
+                }
+            }
+        }
+        return $policy
+    }
+
+    # ns_joinurl is available after the Tcl libraries have loaded.
+    # Publish only a fully validated policy, before accepting requests.
+    ns_atprestartup {
+        set section ns/server/[ns_info server]
+        try {
+            set rules [ns_config -set $section allowhttpproxy {}]
+            set policy [ns_proxy_compile_rules $rules]
+        } on error {reason} {
+            set policy {}
+            ns_log error "$section allowhttpproxy: $reason. Denying all forward proxy GET and POST requests."
+        }
+        nsv_array reset ns:proxy:origins $policy
+    }
+
+    proc ns_proxy_client_allowed {clients peer} {
+        foreach {kind value} $clients {
+            switch -- $kind {
+                exact  {if {$peer eq $value} {return 1}}
+                family {if {[ns_ip valid -type $value -- $peer]} {return 1}}
+                cidr   {if {[ns_ip match $value $peer]} {return 1}}
+            }
+        }
+        return 0
+    }
+
+    proc ns_proxy_allowed {peer url} {
+        if {[catch {ns_proxy_origin $url} origin] || $origin eq ""
+            || ![nsv_get ns:proxy:origins $origin clients]} {
+            return 0
+        }
+        return [ns_proxy_client_allowed $clients $peer]
+    }
 
     proc ns_proxy_request { args } {
         #ns_log notice "======== ns_proxy_request is called" args <$args> (server [ns_info server])
-        #
-        # Get the full URL from request line
-        #
-        if {![regexp {^\S+\s(\S.+)\s\S+$} [ns_conn request] . URL]} {
-            ns_log warning "proxy: request line malformed: <[ns_conn request]>"
+        set URL [ns_conn target]
+        if {$URL eq ""} {
             ns_return 400 text/plain "invalid proxy request"
+        } elseif {[catch {
+            ns_proxy_allowed [ns_conn peeraddr -source direct] $URL
+        } allowed] || !$allowed} {
+            ns_return 403 text/plain "Proxy request denied"
         } elseif {[info commands ::revproxy::ns_http::upstream] ne ""} {
             #ns_log notice ::revproxy::ns_http::upstream -url $URL
             return [::revproxy::ns_http::upstream \

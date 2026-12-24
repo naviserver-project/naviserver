@@ -3089,6 +3089,69 @@ test http-json-1.5 {ns_getform: small JSON is not spooled and parses} -constrain
 # In these tests, we forward the request to ourselves.
 #######################################################################################
 
+test proxy-0.1 {Compile clients by origin and preserve multiple rules per origin} -body {
+    set policy [ns_proxy_compile_rules {
+        {192.0.2.1 http://example.org}
+        {198.51.100.0/24 http://example.org}
+        {2001:db8:1::/64 https://[::1]:8443}
+    }]
+    set http [dict get $policy http://example.org]
+    set https [dict get $policy {https://[::1]:8443}]
+    list [ns_proxy_client_allowed $http 192.0.2.1] \
+         [ns_proxy_client_allowed $http 192.0.2.2] \
+         [ns_proxy_client_allowed $http 198.51.100.42] \
+         [ns_proxy_client_allowed $https 2001:db8:1::1] \
+         [ns_proxy_client_allowed $https 2001:db8:2::1] \
+         [ns_proxy_client_allowed $https 192.0.2.1]
+} -result {1 0 1 1 0 0}
+
+test proxy-0.2 {Invalid trailing rule rejects the entire policy with its index} -body {
+    ns_proxy_compile_rules {{192.0.2.1 http://example.org} {invalid http://example.org}}
+} -returnCodes error -result {rule 2 has an invalid client IP address}
+
+test proxy-0.3 {Reject missing, malformed and incomplete policies} -body {
+    lmap rules [list {} "\{" {{192.0.2.1}}] {
+        catch {ns_proxy_compile_rules $rules}
+    }
+} -result {1 1 1}
+
+test proxy-0.4 {Reject invalid CIDRs at startup} -body {
+    lmap bad {
+        192.0.2.0/ 192.0.2.0/33 192.0.2.0/24x 192.0.2.0/24/1 2001:db8::/129
+        192.0.2.0/-1 192.0.2.0/024
+    } {
+        catch {ns_proxy_compile_rules [list [list $bad http://example.org]]}
+    }
+} -result {1 1 1 1 1 1 1}
+
+test proxy-0.5 {Reject invalid origins at startup} -body {
+    lmap target {http://example.org/ http://example.org:65536 http://example.org?q=1
+                 http://user@example.org ftp://example.org http://example.org/path} {
+        catch {ns_proxy_compile_rules [list [list 192.0.2.1 $target]]}
+    }
+} -result {1 1 1 1 1 1}
+
+test proxy-0.6 {Zero prefixes are restricted to the specified address family} -body {
+    set policy [ns_proxy_compile_rules {{0.0.0.0/0 http://example.org} {::/0 https://example.org}}]
+    set http [dict get $policy http://example.org]
+    set https [dict get $policy https://example.org]
+    list [ns_proxy_client_allowed $http 192.0.2.1] \
+         [ns_proxy_client_allowed $http 2001:db8::1] \
+         [ns_proxy_client_allowed $https 2001:db8::1] \
+         [ns_proxy_client_allowed $https 192.0.2.1]
+} -result {1 0 1 0}
+
+test proxy-0.7 {Request lookup uses the configured origin and direct peer} -constraints serverListen -body {
+    set peer [ns_config test loopback]
+    set port [ns_config test listenport]
+    list [ns_proxy_allowed $peer http://localhost:$port/path?q=1] \
+         [ns_proxy_allowed $peer https://localhost:$port/] \
+         [ns_proxy_allowed $peer http://localhost/] \
+         [ns_proxy_allowed $peer http://localhost.invalid:$port/] \
+         [ns_proxy_allowed $peer http://user@localhost:$port/] \
+         [ns_proxy_allowed 192.0.2.1 http://localhost:$port/]
+} -result {1 0 0 0 0 0}
+
 proc _proxy_local_target {url path} {
     #
     # Use localhost for the origin URL instead of the configured IPv6

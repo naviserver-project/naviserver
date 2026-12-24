@@ -235,6 +235,11 @@ ns_section "ns/servers" {
 ns_section "ns/server/test" {
     ns_param   serverdir       testserver
     ns_param   enablehttpproxy yes
+    if {[ns_config test listenport]} {
+        ns_param allowhttpproxy [list [list $loopback http://localhost:[ns_config test listenport]]]
+    } else {
+        ns_param allowhttpproxy {{192.0.2.1 http://example.invalid}}
+    }
     ns_param   URLCharset      utf-8
     ns_param   OutputCharset   utf-8
 
@@ -480,6 +485,7 @@ ns_section "ns/server/test/modules" {
 ns_section "ns/server/testvhost" {
     ns_param   serverdir       testserver
     ns_param   enablehttpproxy yes
+    ns_param   allowhttpproxy  {{192.0.2.1 http://example.invalid}}
     ns_param   enabletclpages  true
     ns_param   minthreads 1
     ns_param   maxthreads 3
