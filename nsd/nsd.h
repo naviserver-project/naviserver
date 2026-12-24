@@ -299,6 +299,7 @@ typedef struct SpoolerQueue {
     NS_SOCKET            pipe[2];     /* Trigger to wakeup WriterThread/SpoolerThread */
     Ns_Mutex             lock;        /* Lock around spooled list */
     Ns_Cond              cond;        /* Cond for stopped flag */
+    Ns_AtomicUint32      wakePending; /* Driver writer hint: submissions or shutdown */
     Ns_Thread            thread;      /* Running WriterThread/Spoolerthread */
     int                  id;          /* Queue id */
     int                  queuesize;   /* Number of active sockets in the queue */

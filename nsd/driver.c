@@ -1798,6 +1798,7 @@ DriverInit(const char *server, const char *moduleName, const char *threadName,
             snprintf(buffer, sizeof(buffer), "ns:driver:spooler:%s:%d", threadName, i);
             Ns_MutexSetName2(&queuePtr->lock, buffer, "queue");
             Ns_CondInit(&queuePtr->cond);
+            Ns_AtomicUint32Init(&queuePtr->wakePending, 0u);
             queuePtr->id = i;
             queuePtr->threadName = drvPtr->threadName;
             Push(queuePtr, spPtr->firstPtr);
@@ -1833,6 +1834,7 @@ DriverInit(const char *server, const char *moduleName, const char *threadName,
             snprintf(buffer, sizeof(buffer), "ns:driver:writer:%s:%d", threadName, i);
             Ns_MutexSetName2(&queuePtr->lock, buffer, "queue");
             Ns_CondInit(&queuePtr->cond);
+            Ns_AtomicUint32Init(&queuePtr->wakePending, 0u);
             queuePtr->id = i;
             queuePtr->threadName = drvPtr->threadName;
             Push(queuePtr, wrPtr->firstPtr);
@@ -8704,6 +8706,7 @@ SpoolerQueueStop(SpoolerQueue *queuePtr, const Ns_Time *timeoutPtr, const char *
         if (!queuePtr->stopped && !queuePtr->shutdown) {
             Ns_Log(Debug, "%s%d: triggering shutdown pipe %d", name, queuePtr->id, queuePtr->pipe[1]);
             queuePtr->shutdown = NS_TRUE;
+            Ns_AtomicUint32StoreRelease(&queuePtr->wakePending, 1u);
             /*
              * In case queuePtr->pipe was not properly set up, the value of
              * pipe[1] will be zero. In such cases, not try to send data to
@@ -10125,12 +10128,18 @@ WriterThread(void *arg)
         }
 
         /*
-         * Add more sockets to the writer queue
+         * The pipe also signals streaming and rate-limit events.  Take
+         * the queue lock only for pending submissions or shutdown.
          */
-
-        if (queuePtr->sockPtr != NULL) {
+        if (Ns_AtomicUint32LoadAcquire(&queuePtr->wakePending) != 0u) {
             WriterMemStatsIncr(&writerMemStats.counters.writer_queue_adopt_lock);
             Ns_MutexLock(&queuePtr->lock);
+            /*
+             * Producers and shutdown set the hint under this same lock.
+             * Clear it before unlocking so a later wakeup cannot be lost.
+             */
+            Ns_AtomicUint32StoreRelaxed(&queuePtr->wakePending, 0u);
+            stopping = queuePtr->shutdown;
             if (queuePtr->sockPtr != NULL) {
                 curPtr = queuePtr->sockPtr;
                 queuePtr->sockPtr = NULL;
@@ -10152,11 +10161,6 @@ WriterThread(void *arg)
             }
             Ns_MutexUnlock(&queuePtr->lock);
         }
-
-        /*
-         * Check for shutdown (potentially a dirty read)
-         */
-        stopping = queuePtr->shutdown;
     }
     PollFree(&pdata);
 
@@ -10767,11 +10771,11 @@ NsWriterQueue(Ns_Conn *conn, size_t nsend,
 
     WriterMemStatsIncr(&writerMemStats.counters.writer_queue_submit_lock);
     Ns_MutexLock(&queuePtr->lock);
-    if (queuePtr->sockPtr == NULL) {
-        trigger = NS_TRUE;
-    }
-
+    trigger = (queuePtr->sockPtr == NULL);
     Push(wrSockPtr, queuePtr->sockPtr);
+    if (trigger) {
+        Ns_AtomicUint32StoreRelease(&queuePtr->wakePending, 1u);
+    }
     (void)Ns_AtomicUint32FetchAddRelaxed(&wrSockPtr->sockPtr->drvPtr->writer.stats.queued, 1u);
     Ns_MutexUnlock(&queuePtr->lock);
 
