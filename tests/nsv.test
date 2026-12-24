@@ -976,6 +976,29 @@ test nsv-scope-1.4 {eval preserves caller context and releases on error and retu
     list $first $local $message $code $value [nsv_array eval scope_eval {set local}]
 } -cleanup {nsv_unset scope_eval} -result {11 11 deliberate 2 value 11}
 
+test nsv-bucket-1.1 {Count concurrent lookups of the same array} -setup {
+    nsv_set nsv_bucket_readers key value
+    set threads {}
+} -body {
+    for {set i 0} {$i < 4} {incr i} {
+        lappend threads [ns_thread create {
+            for {set j 0} {$j < 5000} {incr j} {
+                nsv_exists nsv_bucket_readers key
+                nsv_array exists nsv_bucket_readers
+            }
+        }]
+    }
+    foreach tid $threads {
+        ns_thread wait $tid
+    }
+    # One initial set plus two lookups per iteration per reader.
+    set entries [concat {*}[nsv_bucket]]
+    lsearch -inline -exact -index 0 $entries nsv_bucket_readers
+} -cleanup {
+    nsv_unset -nocomplain nsv_bucket_readers
+    unset -nocomplain threads tid i entries
+} -result {nsv_bucket_readers 40001}
+
 cleanupTests
 
 # Local variables:
