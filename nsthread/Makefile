@@ -34,16 +34,27 @@ include ../include/Makefile.build
 
 .PHONY: check clean-atomic
 clean: clean-atomic
-check: atomictest$(EXEEXT) atomic-fallback-test$(EXEEXT) rwlock-stats-test$(EXEEXT)
+check: atomictest$(EXEEXT) atomic-fallback-test$(EXEEXT) rwlock-stats-test$(EXEEXT) mutex-timing-test$(EXEEXT) mutex-diagnostics-test$(EXEEXT)
 	LD_LIBRARY_PATH="$(CURDIR):$${LD_LIBRARY_PATH}" DYLD_LIBRARY_PATH="$(CURDIR):$${DYLD_LIBRARY_PATH}" ./atomictest$(EXEEXT)
 	LD_LIBRARY_PATH="$(CURDIR):$${LD_LIBRARY_PATH}" DYLD_LIBRARY_PATH="$(CURDIR):$${DYLD_LIBRARY_PATH}" ./atomic-fallback-test$(EXEEXT)
 
 	LD_LIBRARY_PATH="$(CURDIR):$${LD_LIBRARY_PATH}" DYLD_LIBRARY_PATH="$(CURDIR):$${DYLD_LIBRARY_PATH}" ./rwlock-stats-test$(EXEEXT)
+	LD_LIBRARY_PATH="$(CURDIR):$${LD_LIBRARY_PATH}" DYLD_LIBRARY_PATH="$(CURDIR):$${DYLD_LIBRARY_PATH}" ./mutex-timing-test$(EXEEXT)
+	LD_LIBRARY_PATH="$(CURDIR):$${LD_LIBRARY_PATH}" DYLD_LIBRARY_PATH="$(CURDIR):$${DYLD_LIBRARY_PATH}" ./mutex-diagnostics-test$(EXEEXT)
 
 rwlock-stats-test$(EXEEXT): rwlock-stats-test.o $(LIBFILE)
 	$(CC) $(LDFLAGS) -o $@ rwlock-stats-test.o $(PGMLIBS) $(CCLIBS) $(CCRPATH)
 
 rwlock-stats-test.o: rwlock-stats-test.c ../include/nsthread.h
+
+
+mutex-timing-test$(EXEEXT): mutex-timing-test.o $(LIBFILE)
+	$(CC) $(LDFLAGS) -o $@ mutex-timing-test.o $(PGMLIBS) $(CCLIBS) $(CCRPATH)
+
+mutex-diagnostics-test$(EXEEXT): mutex-diagnostics-test.o $(LIBFILE)
+	$(CC) $(LDFLAGS) -o $@ mutex-diagnostics-test.o $(PGMLIBS) $(CCLIBS) $(CCRPATH)
+
+mutex-diagnostics-test.o: mutex-diagnostics-test.c mutex.c thread.h ../include/nsthread.h
 
 atomictest$(EXEEXT): atomictest.o $(LIBFILE)
 	$(CC) $(LDFLAGS) -o $@ atomictest.o $(PGMLIBS) $(CCLIBS)
