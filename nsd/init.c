@@ -56,6 +56,7 @@ Nsd_LibInit(void)
         Ns_MutexSetName(&nsconf.state.lock, "nsd:conf");
         Ns_CondInit(&nsconf.state.cond);
 
+        NsInitSet();
         NsInitSls();
         NsInitCallbacks();
         NsInitConf(); /* <- Server marked 'started' during library load. */

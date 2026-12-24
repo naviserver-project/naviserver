@@ -769,6 +769,23 @@ Ns_AtomicUint64FetchAddRelaxed(Ns_AtomicUint64 *atomicPtr, uint64_t value)
 /*
  *----------------------------------------------------------------------
  *
+ * Ns_AtomicUint64FetchSubRelaxed --
+ *
+ *      Subtract modulo 2^64 and return the previous value. Use unsigned
+ *      negation to share the relaxed fetch-add implementation on all
+ *      platforms, including the mutex fallback.
+ *
+ *----------------------------------------------------------------------
+ */
+uint64_t
+Ns_AtomicUint64FetchSubRelaxed(Ns_AtomicUint64 *atomicPtr, uint64_t value)
+{
+    return Ns_AtomicUint64FetchAddRelaxed(atomicPtr, 0u - value);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
  * Ns_AtomicUint64LoadRelaxed --
  *
  *      Read an initialized atomic integer without synchronizing unrelated
