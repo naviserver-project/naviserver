@@ -287,6 +287,7 @@ NsInitServer(const char *server, Ns_ServerInitProc *initProc)
      */
 
     servPtr = ns_calloc(1u, sizeof(NsServer));
+    Ns_AtomicUint32Init(&servPtr->pools.shutdown, 0u);
 
     servPtr->server = server;
 

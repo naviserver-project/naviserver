@@ -952,7 +952,7 @@ typedef struct NsServer {
         ConnPool *firstPtr;
         ConnPool *defaultPtr;
         Ns_Thread joinThread;
-        bool shutdown;
+        Ns_AtomicUint32 shutdown;
     } pools;
 
     /*
