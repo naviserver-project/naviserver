@@ -887,6 +887,8 @@ NsInitHttp(NsServer *servPtr)
          *  Schedule various log roll and shutdown options.
          */
 
+        Ns_RegisterProcInfo((ns_funcptr_t)SchedLogRollCallback, "httpclientlog:roll", SchedLogArg);
+
         if (Ns_ConfigBool(section, "logroll", NS_TRUE)) {
             int hour = Ns_ConfigIntRange(section, "logrollhour", 0, 0, 23);
 
@@ -896,8 +898,6 @@ NsInitHttp(NsServer *servPtr)
         if (Ns_ConfigBool(section, "logrollonsignal", NS_FALSE)) {
             Ns_RegisterAtSignal((Ns_Callback *)(ns_funcptr_t)SchedLogRollCallback, servPtr);
         }
-
-        Ns_RegisterProcInfo((ns_funcptr_t)SchedLogRollCallback, "httpclientlog:roll", SchedLogArg);
 
     } else {
         servPtr->httpclient.fd = NS_INVALID_FD;
@@ -2674,14 +2674,15 @@ HttpClientStartJanitor(void)
 {
     Ns_Time interval = {1, 0};
 
+    Ns_RegisterProcInfo((ns_funcptr_t)CloseWaitingCheckExpire,
+                        "httpclient:close-waiting", NULL);
+
     /* Socket/TLS cleanup and mutex waits must not stall scheduler dispatch. */
     (void) Ns_ScheduleProcEx(CloseWaitingCheckExpire,
                              NULL /* poolPtr */,
                              NS_SCHED_THREAD,
                              &interval,
                              NULL);
-    Ns_RegisterProcInfo((ns_funcptr_t)CloseWaitingCheckExpire,
-                        "httpclient:close-waiting", NULL);
 }
 
 /*
