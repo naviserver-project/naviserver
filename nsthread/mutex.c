@@ -43,7 +43,12 @@ bool NS_mutexlocktrace = NS_FALSE;
 # define NS_MUTEX_ATOMIC_COUNTS 1
 #endif
 
-#if !defined(NS_TRACE_ATOMIC_BOOL) || (!defined(NS_MUTEX_ATOMIC_COUNTS) && !defined(_WIN32))
+#if defined(NS_MUTEX_ATOMIC_COUNTS) && defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS) \
+    && defined(HAVE_GNU_ATOMIC_UINT64_BUILTINS)
+# define NS_MUTEX_ATOMIC_TIMES 1
+#endif
+
+#if !defined(NS_TRACE_ATOMIC_BOOL) || !defined(NS_MUTEX_ATOMIC_TIMES)
 # ifdef _WIN32
 static SRWLOCK traceLock = SRWLOCK_INIT;
 # else
@@ -126,6 +131,64 @@ MutexCountIncr(unsigned long *countPtr)
     (void)pthread_mutex_unlock(&traceLock);
 #endif
 }
+
+/*
+ * Only the owner updates timing statistics. Ns_MutexList samples them
+ * concurrently, without acquiring the listed mutex. Each component is
+ * atomic, but the pair can span updates, particularly at second rollover.
+ * On platforms without native atomics reuse the native trace lock, since
+ * the generic atomic fallback would recurse into Ns_MutexLock.
+ */
+#ifdef NS_MUTEX_ATOMIC_TIMES
+# define MUTEX_TIME_LOAD(p)     __atomic_load_n((p), __ATOMIC_RELAXED)
+# define MUTEX_TIME_STORE(p, v) __atomic_store_n((p), (v), __ATOMIC_RELAXED)
+#else
+# define MUTEX_TIME_LOAD(p)     (*(p))
+# define MUTEX_TIME_STORE(p, v) (*(p) = (v))
+# ifdef _WIN32
+#  define MutexTimeLock()   AcquireSRWLockExclusive(&traceLock)
+#  define MutexTimeUnlock() ReleaseSRWLockExclusive(&traceLock)
+# else
+#  define MutexTimeLock()   ((void)pthread_mutex_lock(&traceLock))
+#  define MutexTimeUnlock() ((void)pthread_mutex_unlock(&traceLock))
+# endif
+#endif
+
+#ifndef NS_NO_MUTEX_TIMING
+static inline void
+MutexTimeAdd(Ns_Time *totalPtr, Ns_Time *maxPtr, const Ns_Time *diffPtr)
+{
+    time_t sec = diffPtr->sec;
+    long   usec;
+
+#ifndef NS_MUTEX_ATOMIC_TIMES
+    MutexTimeLock();
+#endif
+    /* Both inputs are normalized and nonnegative. At most one carry. */
+    usec = MUTEX_TIME_LOAD(&totalPtr->usec) + diffPtr->usec;
+    if (unlikely(usec >= 1000000L)) {
+        usec -= 1000000L;
+        ++sec;
+    }
+    if (unlikely(sec != 0)) {
+        MUTEX_TIME_STORE(&totalPtr->sec, MUTEX_TIME_LOAD(&totalPtr->sec) + sec);
+    }
+    MUTEX_TIME_STORE(&totalPtr->usec, usec);
+
+    if (maxPtr != NULL) {
+        const time_t maxSec = MUTEX_TIME_LOAD(&maxPtr->sec);
+
+        if (diffPtr->sec > maxSec
+            || (diffPtr->sec == maxSec && diffPtr->usec > MUTEX_TIME_LOAD(&maxPtr->usec))) {
+            MUTEX_TIME_STORE(&maxPtr->sec, diffPtr->sec);
+            MUTEX_TIME_STORE(&maxPtr->usec, diffPtr->usec);
+        }
+    }
+#ifndef NS_MUTEX_ATOMIC_TIMES
+    MutexTimeUnlock();
+#endif
+}
+#endif
 
 /*
  * The following structure defines a mutex with
@@ -375,7 +438,8 @@ Ns_MutexLock(Ns_Mutex *mutex)
             startTime = endTime;
 
             if (likely(delta >= 0)) {
-                Ns_IncrTime(&mutexPtr->total_waiting_time, diffTime.sec, diffTime.usec);
+                MutexTimeAdd(&mutexPtr->total_waiting_time, &mutexPtr->max_waiting_time,
+                             &diffTime);
 
                 if (NsMutexShouldTrace(&diffTime)) {
                     fprintf(stderr, "[%s] Mutex lock %s: wait duration " NS_TIME_FMT "\n",
@@ -384,18 +448,6 @@ Ns_MutexLock(Ns_Mutex *mutex)
             } else {
                 fprintf(stderr, "[%s] Mutex lock %s warning: wait duration " NS_TIME_FMT " is negative\n",
                         Ns_ThreadGetName(), mutexPtr->name, (int64_t)diffTime.sec, diffTime.usec);
-            }
-
-            /*
-             * Keep max waiting time since server start. It might be a
-             * good idea to either provide a call to reset the max-time,
-             * or to report wait times above a certain threshold (as an
-             * extra value in the statistics, or in the log file).
-             */
-            if (Ns_DiffTime(&mutexPtr->max_waiting_time, &diffTime, NULL) < 0) {
-                mutexPtr->max_waiting_time = diffTime;
-                /*fprintf(stderr, "Mutex %s max time " NS_TIME_FMT "\n",
-                  mutexPtr->name, (int64_t)diff.sec, diff.usec);*/
             }
         }
 #endif
@@ -527,8 +579,12 @@ RecordHoldTime(Mutex *mutexPtr, Ns_Time *diffPtr)
     Ns_Time now;
 
     Ns_GetTime(&now);
-    Ns_DiffTime(&now, &mutexPtr->start_time, diffPtr);
-    Ns_IncrTime(&mutexPtr->total_lock_time, diffPtr->sec, diffPtr->usec);
+    if (likely(Ns_DiffTime(&now, &mutexPtr->start_time, diffPtr) >= 0)) {
+        MutexTimeAdd(&mutexPtr->total_lock_time, NULL, diffPtr);
+    } else {
+        fprintf(stderr, "Mutex: ignoring negative hold time " NS_TIME_FMT "\n",
+                (int64_t)diffPtr->sec, diffPtr->usec);
+    }
 }
 
 static void
@@ -605,7 +661,8 @@ Ns_MutexList(Tcl_DString *dsPtr)
 
     Ns_MasterLock();
     for (mutexPtr = firstMutexPtr; mutexPtr != NULL; mutexPtr = mutexPtr->nextPtr) {
-        char *p = buf;
+        char   *p = buf;
+        Ns_Time wait, maxWait, held;
 
         Tcl_DStringStartSublist(dsPtr);
         Tcl_DStringAppendElement(dsPtr, mutexPtr->name);
@@ -617,12 +674,23 @@ Ns_MutexList(Tcl_DString *dsPtr)
         p += ns_uint64toa(p, (uint64_t)MutexCountLoad(&mutexPtr->nlock));
         *p++ = ' ';
         p += ns_uint64toa(p, (uint64_t)MutexCountLoad(&mutexPtr->nbusy));
+#ifndef NS_MUTEX_ATOMIC_TIMES
+        MutexTimeLock();
+#endif
+        wait.sec = MUTEX_TIME_LOAD(&mutexPtr->total_waiting_time.sec);
+        wait.usec = MUTEX_TIME_LOAD(&mutexPtr->total_waiting_time.usec);
+        maxWait.sec = MUTEX_TIME_LOAD(&mutexPtr->max_waiting_time.sec);
+        maxWait.usec = MUTEX_TIME_LOAD(&mutexPtr->max_waiting_time.usec);
+        held.sec = MUTEX_TIME_LOAD(&mutexPtr->total_lock_time.sec);
+        held.usec = MUTEX_TIME_LOAD(&mutexPtr->total_lock_time.usec);
+#ifndef NS_MUTEX_ATOMIC_TIMES
+        MutexTimeUnlock();
+#endif
         snprintf(p, sizeof(buf) - (size_t)(p - buf),
                  " " NS_TIME_FMT " " NS_TIME_FMT " " NS_TIME_FMT,
-                 (int64_t)mutexPtr->total_waiting_time.sec, mutexPtr->total_waiting_time.usec,
-                 (int64_t)mutexPtr->max_waiting_time.sec, mutexPtr->max_waiting_time.usec,
-                 (int64_t)mutexPtr->total_lock_time.sec, mutexPtr->total_lock_time.usec
-                 );
+                 (int64_t)wait.sec, wait.usec,
+                 (int64_t)maxWait.sec, maxWait.usec,
+                 (int64_t)held.sec, held.usec);
         Tcl_DStringAppend(dsPtr, buf, TCL_INDEX_NONE);
         Tcl_DStringEndSublist(dsPtr);
     }
