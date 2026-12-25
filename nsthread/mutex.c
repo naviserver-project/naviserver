@@ -38,7 +38,12 @@ bool NS_mutexlocktrace = NS_FALSE;
  * which itself consults this flag. The native fallback lock is never held
  * across timing, logging, or any other NaviServer calls.
  */
-#ifndef NS_TRACE_ATOMIC_BOOL
+#if defined(__GCC_ATOMIC_LONG_LOCK_FREE) && __GCC_ATOMIC_LONG_LOCK_FREE == 2 \
+    && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+# define NS_MUTEX_ATOMIC_COUNTS 1
+#endif
+
+#if !defined(NS_TRACE_ATOMIC_BOOL) || (!defined(NS_MUTEX_ATOMIC_COUNTS) && !defined(_WIN32))
 # ifdef _WIN32
 static SRWLOCK traceLock = SRWLOCK_INIT;
 # else
@@ -83,6 +88,44 @@ Ns_MutexSetLockTrace(bool enabled)
 #endif
 }
 
+
+/*
+ * The owner serializes increments, including successful try-locks. Only
+ * Ns_MutexList reads concurrently, so a relaxed load/store pair suffices
+ * without an atomic read-modify-write. Counts publish no other state.
+ * Keep unsigned long width. Ns_Atomic* can recurse into Ns_MutexLock on
+ * fallback builds, so reuse the native trace lock on older POSIX targets.
+ */
+static inline unsigned long
+MutexCountLoad(unsigned long *countPtr)
+{
+#ifdef NS_MUTEX_ATOMIC_COUNTS
+    return __atomic_load_n(countPtr, __ATOMIC_RELAXED);
+#elif defined(_WIN32)
+    return (unsigned long)InterlockedCompareExchange((volatile LONG *)countPtr, 0, 0);
+#else
+    unsigned long value;
+
+    (void)pthread_mutex_lock(&traceLock);
+    value = *countPtr;
+    (void)pthread_mutex_unlock(&traceLock);
+    return value;
+#endif
+}
+
+static inline void
+MutexCountIncr(unsigned long *countPtr)
+{
+#ifdef NS_MUTEX_ATOMIC_COUNTS
+    __atomic_store_n(countPtr, MutexCountLoad(countPtr) + 1ul, __ATOMIC_RELAXED);
+#elif defined(_WIN32)
+    (void)InterlockedIncrement((volatile LONG *)countPtr);
+#else
+    (void)pthread_mutex_lock(&traceLock);
+    ++*countPtr;
+    (void)pthread_mutex_unlock(&traceLock);
+#endif
+}
 
 /*
  * The following structure defines a mutex with
@@ -312,7 +355,6 @@ Ns_MutexLock(Ns_Mutex *mutex)
     assert(mutexPtr != NULL);
     if (unlikely(!NsLockTry(mutexPtr->lock))) {
         NsLockSet(mutexPtr->lock);
-        ++mutexPtr->nbusy;
 
 #ifndef NS_NO_MUTEX_TIMING
         {
@@ -357,11 +399,12 @@ Ns_MutexLock(Ns_Mutex *mutex)
             }
         }
 #endif
+        MutexCountIncr(&mutexPtr->nbusy);
     }
 #ifndef NS_NO_MUTEX_TIMING
     mutexPtr->start_time = startTime;
 #endif
-    ++mutexPtr->nlock;
+    MutexCountIncr(&mutexPtr->nlock);
 
 }
 
@@ -396,7 +439,7 @@ Ns_MutexTryLock(Ns_Mutex *mutex)
 #ifndef NS_NO_MUTEX_TIMING
     Ns_GetTime(&mutexPtr->start_time);
 #endif
-    ++mutexPtr->nlock;
+    MutexCountIncr(&mutexPtr->nlock);
     return NS_OK;
 }
 
@@ -571,9 +614,9 @@ Ns_MutexList(Tcl_DString *dsPtr)
         *p++ = ' ';
         p += ns_uint64toa(p, (uint64_t)mutexPtr->id);
         *p++ = ' ';
-        p += ns_uint64toa(p, (uint64_t)mutexPtr->nlock);
+        p += ns_uint64toa(p, (uint64_t)MutexCountLoad(&mutexPtr->nlock));
         *p++ = ' ';
-        p += ns_uint64toa(p, (uint64_t)mutexPtr->nbusy);
+        p += ns_uint64toa(p, (uint64_t)MutexCountLoad(&mutexPtr->nbusy));
         snprintf(p, sizeof(buf) - (size_t)(p - buf),
                  " " NS_TIME_FMT " " NS_TIME_FMT " " NS_TIME_FMT,
                  (int64_t)mutexPtr->total_waiting_time.sec, mutexPtr->total_waiting_time.usec,
