@@ -463,9 +463,9 @@ typedef struct {
     SpoolerQueue *curPtr;               /* Current spooler thread */
     int threads;                        /* Number of spooler threads to run */
     struct {
-        size_t queued;   /* Sockets queued for a spooler thread but not yet active. */
-        size_t reading;  /* Sockets currently on spooler read lists. */
-        size_t waiting;  /* Sockets waiting for queueing into a connection pool. */
+        Ns_AtomicUint32 queued;   /* Sockets queued for a spooler thread but not yet active. */
+        Ns_AtomicUint32 reading;  /* Sockets currently on spooler read lists. */
+        Ns_AtomicUint32 waiting;  /* Sockets waiting for queueing into a connection pool. */
     } stats;
 } DrvSpooler;
 

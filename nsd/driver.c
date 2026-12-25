@@ -146,10 +146,8 @@ typedef struct PollData {
 
 
 /*
- * Queue statistics are diagnostic gauges.  In particular, the aggregate
- * spooler and async-writer gauges may be updated from multiple
- * threads.  Avoid aborting the server or underflowing unsigned counters when
- * a gauge is observed out of sync.
+ * Use this macro for non-atomic gauges only. Shared spooler and writer
+ * gauges use AtomicQueueStatsDecr() to avoid racing on the zero check.
  */
 #define QueueStatsDecr(counter, msg)                                      \
     do {                                                                  \
@@ -427,7 +425,7 @@ static WriterSock *WriterSockRequire(const Conn *connPtr)
     NS_GNUC_NONNULL(1);
 static void WriterSockRelease(WriterSock *wrSockPtr)
     NS_GNUC_NONNULL(1);
-static void WriterStatsDecr(Ns_AtomicUint32 *counterPtr, const char *label)
+static void AtomicQueueStatsDecr(Ns_AtomicUint32 *counterPtr, const char *label)
     NS_GNUC_NONNULL(1,2);
 static SpoolerState WriterReadFromSpool(WriterSock *curPtr)
     NS_GNUC_NONNULL(1);
@@ -1616,6 +1614,9 @@ DriverInit(const char *server, const char *moduleName, const char *threadName,
 
     Ns_MutexInit(&drvPtr->spooler.lock);
     Ns_MutexSetName2(&drvPtr->spooler.lock, "ns:drv:spool", threadName);
+    Ns_AtomicUint32Init(&drvPtr->spooler.stats.queued, 0u);
+    Ns_AtomicUint32Init(&drvPtr->spooler.stats.reading, 0u);
+    Ns_AtomicUint32Init(&drvPtr->spooler.stats.waiting, 0u);
 
     Ns_MutexInit(&drvPtr->writer.lock);
     Ns_MutexSetName2(&drvPtr->writer.lock, "ns:drv:writer", threadName);
@@ -2348,14 +2349,18 @@ DriverQueuesObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SIZE_T
 
             case SpoolerQueue:
                 if (drvPtr->spooler.threads > 0) {
+                    uint32_t queued = Ns_AtomicUint32LoadRelaxed(&drvPtr->spooler.stats.queued);
+                    uint32_t waiting = Ns_AtomicUint32LoadRelaxed(&drvPtr->spooler.stats.waiting);
+                    uint32_t reading = Ns_AtomicUint32LoadRelaxed(&drvPtr->spooler.stats.reading);
+
                     Tcl_ListObjAppendElement(interp, listObj, NsAtomObj(NS_ATOM_queued));
-                    Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)drvPtr->spooler.stats.queued));
+                    Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)queued));
 
                     Tcl_ListObjAppendElement(interp, listObj, NsAtomObj(NS_ATOM_waiting));
-                    Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)drvPtr->spooler.stats.waiting));
+                    Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)waiting));
 
                     Tcl_ListObjAppendElement(interp, listObj, NsAtomObj(NS_ATOM_reading));
-                    Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)drvPtr->spooler.stats.reading));
+                    Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)reading));
                 }
                 break;
 
@@ -8582,7 +8587,7 @@ SpoolerThread(void *arg)
             nextPtr = sockPtr->nextPtr;
             drvPtr  = sockPtr->drvPtr;
 
-            QueueStatsDecr(drvPtr->spooler.stats.reading, "spooler reading");
+            AtomicQueueStatsDecr(&drvPtr->spooler.stats.reading, "spooler reading");
 
             if (unlikely(PollHup(&pdata, sockPtr->pidx))) {
                 /*
@@ -8600,7 +8605,7 @@ SpoolerThread(void *arg)
                     queuePtr->queuesize--;
                 } else {
                     Push(sockPtr, readPtr);
-                    drvPtr->spooler.stats.reading++;
+                    (void)Ns_AtomicUint32FetchAddRelaxed(&drvPtr->spooler.stats.reading, 1u);
                 }
             } else {
                 /*
@@ -8611,7 +8616,7 @@ SpoolerThread(void *arg)
                 case SOCK_MORE:
                     SockTimeout(sockPtr, &now, &drvPtr->recvwait);
                     Push(sockPtr, readPtr);
-                    drvPtr->spooler.stats.reading++;
+                    (void)Ns_AtomicUint32FetchAddRelaxed(&drvPtr->spooler.stats.reading, 1u);
                     break;
 
                 case SOCK_READY:
@@ -8619,7 +8624,7 @@ SpoolerThread(void *arg)
                     Ns_Log(DriverDebug, "spooler thread done with request");
                     if (likely(SockSetServer(sockPtr) == NS_OK)) {
                         Push(sockPtr, waitPtr);
-                        drvPtr->spooler.stats.waiting++;
+                        (void)Ns_AtomicUint32FetchAddRelaxed(&drvPtr->spooler.stats.waiting, 1u);
                     } else {
                         SockRelease(sockPtr, SOCK_BADHEADER, 0);
                         queuePtr->queuesize--;
@@ -8661,7 +8666,7 @@ SpoolerThread(void *arg)
 
                 waitPtr = nextPtr->nextPtr;
 
-                QueueStatsDecr(sockDrvPtr->spooler.stats.waiting, "spooler waiting");
+                AtomicQueueStatsDecr(&sockDrvPtr->spooler.stats.waiting, "spooler waiting");
 
                 Push(nextPtr, sockPtr);
             }
@@ -8674,7 +8679,7 @@ SpoolerThread(void *arg)
 
                 if (queueStatus == NS_TIMEOUT) {
                     Push(sockPtr, waitPtr);
-                    sockDrvPtr->spooler.stats.waiting++;
+                    (void)Ns_AtomicUint32FetchAddRelaxed(&sockDrvPtr->spooler.stats.waiting, 1u);
 
                 } else {
                     if (queueStatus == NS_ERROR) {
@@ -8699,11 +8704,11 @@ SpoolerThread(void *arg)
                 nextPtr = sockPtr->nextPtr;
                 drvPtr  = sockPtr->drvPtr;
 
-                QueueStatsDecr(drvPtr->spooler.stats.queued, "spooler queued");
+                AtomicQueueStatsDecr(&drvPtr->spooler.stats.queued, "spooler queued");
 
                 SockTimeout(sockPtr, &now, &drvPtr->recvwait);
                 Push(sockPtr, readPtr);
-                drvPtr->spooler.stats.reading++;
+                (void)Ns_AtomicUint32FetchAddRelaxed(&drvPtr->spooler.stats.reading, 1u);
 
                 queuePtr->queuesize++;
                 sockPtr = nextPtr;
@@ -8845,7 +8850,7 @@ SockSpoolerQueue(Driver *drvPtr, Sock *sockPtr)
         trigger = NS_TRUE;
     }
     Push(sockPtr, queuePtr->sockPtr);
-    drvPtr->spooler.stats.queued++;
+    (void)Ns_AtomicUint32FetchAddRelaxed(&drvPtr->spooler.stats.queued, 1u);
     Ns_MutexUnlock(&queuePtr->lock);
 
     /*
@@ -8942,9 +8947,9 @@ WriterSockFileVecCleanup(const WriterSock *wrSockPtr) {
 /*
  *----------------------------------------------------------------------
  *
- * WriterStatsDecr --
+ * AtomicQueueStatsDecr --
  *
- *      Decrement a per-driver writer gauge shared by multiple queues.
+ *      Decrement a per-driver gauge shared by multiple queues.
  *      An unexpected zero is still reported and never wraps around.
  *
  * Results:
@@ -8956,7 +8961,7 @@ WriterSockFileVecCleanup(const WriterSock *wrSockPtr) {
  *----------------------------------------------------------------------
  */
 static void
-WriterStatsDecr(Ns_AtomicUint32 *counterPtr, const char *label)
+AtomicQueueStatsDecr(Ns_AtomicUint32 *counterPtr, const char *label)
 {
     if (unlikely(!Ns_AtomicUint32DecrIfPositiveRelaxed(counterPtr))) {
         Ns_Log(Warning, "queue statistics inconsistency: %s counter is already zero", label);
@@ -10155,7 +10160,7 @@ WriterThread(void *arg)
                     Ns_Log(DriverDebug,
                            "Writer %p done OK (size %" PRIdz ") => RELEASE",
                            (void *)curPtr, curPtr->size);
-                    WriterStatsDecr(&drvPtr->writer.stats.writing, "writer writing");
+                    AtomicQueueStatsDecr(&drvPtr->writer.stats.writing, "writer writing");
                     WriterSockRelease(curPtr);
                 }
             } else {
@@ -10169,7 +10174,7 @@ WriterThread(void *arg)
                        (void *)curPtr, curPtr->sockPtr->sock, (int)spoolerState);
                 curPtr->status = spoolerState;
                 curPtr->err    = err;
-                WriterStatsDecr(&drvPtr->writer.stats.writing, "writer writing");
+                AtomicQueueStatsDecr(&drvPtr->writer.stats.writing, "writer writing");
                 WriterSockRelease(curPtr);
             }
             Ns_MutexUnlock(&queuePtr->lock);
@@ -10197,7 +10202,7 @@ WriterThread(void *arg)
                     sockPtr = curPtr->sockPtr;
                     drvPtr  = sockPtr->drvPtr;
 
-                    WriterStatsDecr(&drvPtr->writer.stats.queued, "writer queued");
+                    AtomicQueueStatsDecr(&drvPtr->writer.stats.queued, "writer queued");
 
                     SockTimeout(sockPtr, &now, &drvPtr->sendwait);
                     Push(curPtr, writePtr);
