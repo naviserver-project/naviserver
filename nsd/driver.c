@@ -1607,6 +1607,7 @@ DriverInit(const char *server, const char *moduleName, const char *threadName,
      * them. The count limits admission and does not publish socket data.
      */
     Ns_AtomicUint32Init(&drvPtr->queuesize, 0u);
+    Ns_AtomicUint64Init(&drvPtr->stats.received, 0u);
 
     Ns_MutexInit(&drvPtr->lock);
     Ns_MutexSetName2(&drvPtr->lock, "ns:drv", threadName);
@@ -2178,8 +2179,8 @@ DriverStatsObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SIZE_T 
         result = TCL_ERROR;
 
     } else {
-        const Driver *drvPtr;
-        Tcl_Obj      *resultObj = Tcl_NewListObj(0, NULL);
+        Driver  *drvPtr;
+        Tcl_Obj *resultObj = Tcl_NewListObj(0, NULL);
 
         /*
          * Iterate over all drivers and collect results.
@@ -2199,7 +2200,8 @@ DriverStatsObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_SIZE_T 
             Tcl_ListObjAppendElement(interp, listObj, Tcl_NewStringObj(drvPtr->moduleName, TCL_INDEX_NONE));
 
             Tcl_ListObjAppendElement(interp, listObj, NsAtomObj(NS_ATOM_received));
-            Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj(drvPtr->stats.received));
+            Tcl_ListObjAppendElement(interp, listObj,
+                                     Tcl_NewWideIntObj((Tcl_WideInt)Ns_AtomicUint64LoadRelaxed(&drvPtr->stats.received)));
 
             Tcl_ListObjAppendElement(interp, listObj, NsAtomObj(NS_ATOM_spooled));
             Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj(drvPtr->stats.spooled));

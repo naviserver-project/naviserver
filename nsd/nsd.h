@@ -583,7 +583,7 @@ typedef struct Driver {
     struct {
         Tcl_WideInt spooled;            /* Spooled incoming requests .. */
         Tcl_WideInt partial;            /* Partial operations */
-        Tcl_WideInt received;           /* Received requests */
+        Ns_AtomicUint64 received;       /* Requests counted by driver and spooler threads */
         Tcl_WideInt errors;             /* Dropped requests due to errors */
         /*
          * Current driver-thread state. These are gauges, not cumulative counters.

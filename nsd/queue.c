@@ -645,7 +645,7 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
         Ns_GetTime(&now);
         nowPtr = &now;
     }
-    sockPtr->drvPtr->stats.received++;
+    (void)Ns_AtomicUint64FetchAddRelaxed(&sockPtr->drvPtr->stats.received, 1u);
     servPtr = sockPtr->servPtr;
 
     /*
