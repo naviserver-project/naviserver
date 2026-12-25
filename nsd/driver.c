@@ -3086,6 +3086,68 @@ NsDriverRecv(Sock *sockPtr, struct iovec *bufs, int nbufs, Ns_Time *timeoutPtr)
 /*
  *----------------------------------------------------------------------
  *
+ * NsSockPeerAborted --
+ *
+ *      Check whether the last failed send on the socket was caused by the
+ *      peer going away (connection reset or aborted, or broken pipe).
+ *
+ * Results:
+ *      NS_TRUE when the recorded send error is a peer abort.
+ *
+ * Side effects:
+ *      None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+bool
+NsSockPeerAborted(const Sock *sockPtr)
+{
+    int  sockErrno = 0;
+    bool result = NS_FALSE;
+
+    NS_NONNULL_ASSERT(sockPtr != NULL);
+
+    if (sockPtr->sendErrno != 0u
+        && Ns_ErrorCodeGetErrno(sockPtr->sendErrno, &sockErrno)) {
+        result = (sockErrno == NS_ECONNRESET
+                  || sockErrno == NS_ECONNABORTED
+                  || sockErrno == EPIPE);
+    }
+    return result;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * NsConnPeerAborted --
+ *
+ *      Check whether the client of the connection went away while the
+ *      response was being sent. Works also after the socket was released
+ *      by Ns_ConnClose(), which records the result.
+ *
+ * Results:
+ *      NS_TRUE when the client disconnected during sending.
+ *
+ * Side effects:
+ *      None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+bool
+NsConnPeerAborted(const Conn *connPtr)
+{
+    NS_NONNULL_ASSERT(connPtr != NULL);
+
+    return connPtr->peerAborted
+        || (connPtr->sockPtr != NULL && NsSockPeerAborted(connPtr->sockPtr));
+}
+
+
+/*
+ *----------------------------------------------------------------------
+ *
  * NsDriverSend --
  *
  *      Write a vector of buffers to the socket via the driver callback.
@@ -3132,12 +3194,7 @@ NsDriverSend(Sock *sockPtr, const struct iovec *bufs, int nbufs, unsigned int fl
                 unsigned long  errorCode = sockPtr->sendErrno;
 
                 if (Ns_ErrorCodeGetErrno(errorCode, &sockErrno)) {
-                    const bool peerAbort =
-                        sockErrno == NS_ECONNRESET
-                        || sockErrno == NS_ECONNABORTED
-                        || sockErrno == EPIPE;
-
-                    Ns_Log(peerAbort ? Ns_LogRequestDebug : Warning,
+                    Ns_Log(NsSockPeerAborted(sockPtr) ? Ns_LogRequestDebug : Warning,
                            "NsDriverSend: send on socket %d via driver %s failed: "
                            "%s (%s; error 0x%.8lx)",
                            sockPtr->sock,
@@ -3194,9 +3251,37 @@ NsDriverSendWait(Sock *sockPtr, const Ns_Time *timeoutPtr)
 
     if (drvPtr->sendWaitProc != NULL) {
         return (*drvPtr->sendWaitProc)((Ns_Sock *)sockPtr, timeoutPtr);
+    } else {
+        Ns_ReturnCode status;
+
+        status = Ns_SockTimedWait(sockPtr->sock, (unsigned int)NS_SOCK_WRITE,
+                                  timeoutPtr);
+        if (status == NS_ERROR && sockPtr->sendErrno == 0u) {
+            /*
+             * The wait failed without a send error being recorded. When the
+             * socket has a pending error or the peer hung up, record it, so
+             * that callers can tell a client disconnect from other failures.
+             */
+            int       sockErr = 0;
+            socklen_t len = (socklen_t)sizeof(sockErr);
+
+            if (getsockopt(sockPtr->sock, SOL_SOCKET, SO_ERROR,
+                           (void *)&sockErr, &len) == 0 && sockErr != 0) {
+                sockPtr->sendErrno = (unsigned long)sockErr;
+            } else {
+                struct pollfd pfd;
+
+                pfd.fd = sockPtr->sock;
+                pfd.events = (short)POLLOUT;
+                pfd.revents = 0;
+                if (ns_poll(&pfd, (NS_POLL_NFDS_TYPE)1, 0) > 0
+                    && (pfd.revents & (POLLHUP|POLLERR)) != 0) {
+                    sockPtr->sendErrno = (unsigned long)EPIPE;
+                }
+            }
+        }
+        return status;
     }
-    return Ns_SockTimedWait(sockPtr->sock, (unsigned int)NS_SOCK_WRITE,
-                            timeoutPtr);
 }
 
 /*
