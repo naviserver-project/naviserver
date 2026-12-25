@@ -11245,7 +11245,8 @@ NsAsyncWriterQueueEnable(void)
 
             if (startWorker) {
                 queuePtr = writerPtr->firstPtr;
-                Ns_ThreadCreate(AsyncWriterThread, queuePtr, 0, &queuePtr->thread);
+                /* Shutdown waits for the drain. The writer has no joiner. */
+                Ns_ThreadCreate(AsyncWriterThread, queuePtr, 0, NULL);
             }
         }
 
