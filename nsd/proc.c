@@ -59,6 +59,7 @@ typedef struct funcptrEntry_t {
 } funcptrEntry_t;
 
 static Tcl_HashTable infoHashTable;
+static Ns_Mutex      infoLock;  /* Protects the table and its Info records. */
 
 static const struct proc {
     ns_funcptr_t  procAddr;
@@ -217,6 +218,8 @@ NsInitProcInfo(void)
 {
     const struct proc *procPtr;
 
+    Ns_MutexInit(&infoLock);
+    Ns_MutexSetName(&infoLock, "ns:procinfo");
     Tcl_InitCustomHashTable(&infoHashTable, TCL_CUSTOM_PTR_KEYS, &funPtrHashKeyType);
     procPtr = procs;
     while (procPtr->procAddr != NULL) {
@@ -257,6 +260,7 @@ Ns_RegisterProcInfo(ns_funcptr_t procAddr, const char *desc, Ns_ArgProc *argProc
     NS_NONNULL_ASSERT(desc != NULL);
 
     entry.funcptr = procAddr;
+    Ns_MutexLock(&infoLock);
     hPtr = Tcl_CreateHashEntry(&infoHashTable, (const char *)&entry, &isNew);
 
     if (isNew == 0) {
@@ -267,6 +271,7 @@ Ns_RegisterProcInfo(ns_funcptr_t procAddr, const char *desc, Ns_ArgProc *argProc
     }
     infoPtr->desc = desc;
     infoPtr->proc = argProc;
+    Ns_MutexUnlock(&infoLock);
 }
 
 NS_STATIC_ASSERT(sizeof(void*) >= sizeof(ns_funcptr_t),
@@ -297,20 +302,21 @@ NsGetProcFunction(const char *description)
 
     NS_NONNULL_ASSERT(description != NULL);
 
+    Ns_MutexLock(&infoLock);
     hPtr = Tcl_FirstHashEntry(&infoHashTable, &search);
     while (hPtr != NULL) {
         const Info *infoPtr;
 
         infoPtr = Tcl_GetHashValue(hPtr);
         if (strcmp(infoPtr->desc, description) == 0) {
-
-            Ns_Log(Debug, "... function desc: '%s' => %d",
-                   infoPtr->desc, strcmp(infoPtr->desc, description));
-
             memcpy(&result, &hPtr->key.oneWordValue, sizeof(ns_funcptr_t));
             break;
         }
         hPtr = Tcl_NextHashEntry(&search);
+    }
+    Ns_MutexUnlock(&infoLock);
+    if (result != NULL) {
+        Ns_Log(Debug, "... function desc: '%s' => 0", description);
     }
     return result;
 }
@@ -336,25 +342,24 @@ NsGetProcFunction(const char *description)
 void
 Ns_GetProcInfo(Tcl_DString *dsPtr, ns_funcptr_t procAddr, const void *arg)
 {
-    const Tcl_HashEntry  *hPtr;
-    const Info           *infoPtr;
-    static const Info     nullInfo = {NULL, NULL};
-    funcptrEntry_t        entry;
+    const Tcl_HashEntry *hPtr;
+    Ns_ArgProc          *argProc = NULL;
+    funcptrEntry_t       entry;
 
     NS_NONNULL_ASSERT(dsPtr != NULL);
 
     entry.funcptr = procAddr;
+    Ns_MutexLock(&infoLock);
     hPtr = Tcl_FindHashEntry(&infoHashTable, (const char *)&entry);
-
     if (hPtr != NULL) {
-        infoPtr = Tcl_GetHashValue(hPtr);
-    } else {
-        infoPtr = &nullInfo;
-    }
-    /* Ns_Log(Notice, "Ns_GetProcInfo: infoPtr->desc %p", infoPtr->desc);*/
-    if (infoPtr->desc != NULL) {
+        const Info *infoPtr = Tcl_GetHashValue(hPtr);
+
         Tcl_DStringAppendElement(dsPtr, infoPtr->desc);
-    } else {
+        argProc = infoPtr->proc;
+    }
+    Ns_MutexUnlock(&infoLock);
+
+    if (hPtr == NULL) {
         /*
          * The following is a rather crude approach obtaining a hex print
          * string from a function pointer. For our purposes, this should be
@@ -368,9 +373,9 @@ Ns_GetProcInfo(Tcl_DString *dsPtr, ns_funcptr_t procAddr, const void *arg)
         data.funcptr = procAddr;
         AppendAddr(dsPtr, "p", data.ptr);
     }
-    /*Ns_Log(Notice, "Ns_GetProcInfo: infoPtr->proc %p", infoPtr->proc);*/
-    if (infoPtr->proc != NULL) {
-        (*infoPtr->proc)(dsPtr, arg);
+    /* Argument callbacks can themselves access the registry. */
+    if (argProc != NULL) {
+        (*argProc)(dsPtr, arg);
     } else {
         AppendAddr(dsPtr, "a", arg);
     }
