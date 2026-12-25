@@ -2165,6 +2165,21 @@ test http-8.0.1q {ns_http no body_file queue} -constraints {serverListen} -setup
     ns_unregister_op GET /get
 } -result {200 {hello world}}
 
+test http-8.0.1q-gzip {ns_http wait preserves queued gzip decoding and -raw} -constraints {serverListen tcl86} -setup {
+    ns_register_proc GET /queued-gzip {
+        ns_conn compress 0
+        ns_set put [ns_conn outputheaders] Content-Encoding gzip
+        ns_return -binary 200 application/octet-stream [zlib gzip "queued response"]
+    }
+} -body {
+    set url [ns_config test listenurl]/queued-gzip
+    set decoded [ns_http wait [ns_http queue $url]]
+    set raw [ns_http wait [ns_http queue -raw $url]]
+    list [dict get $decoded body] [zlib gunzip [dict get $raw body]]
+} -cleanup {
+    ns_unregister_op GET /queued-gzip
+} -result {{queued response} {queued response}}
+
 test http-8.0.1r {ns_http no body_file run} -constraints {serverListen} -setup {
     ns_register_proc GET /get {
         ns_return 200 text/plain "hello world"
