@@ -64,6 +64,14 @@ input. The default is taken from the global parameter
   tab characters are expanded (tabulator character is replaced by 4 spaces).
 [list_end]
 
+[call [cmd "ns_asynclogfile stats"]]
+
+ Returns a snapshot of the global asynchronous writer as a dictionary.
+ [term queued] counts jobs awaiting pickup. [term writing] counts jobs
+ picked up by the writer whose write attempts have not yet completed,
+ including jobs buffered in a batch. Both counts are in jobs, not bytes.
+ The result is empty if the writer has not been initialized.
+
 [call [cmd "ns_asynclogfile close"] \
 	[arg fd]]
 

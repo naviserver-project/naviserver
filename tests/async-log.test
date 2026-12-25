@@ -47,6 +47,7 @@ foreach {tracking minimum extra} {direct 0 {} sparse 1023 asyncLogSparse} {
 foreach {mode size} {disabled 0 enabled 64kB} {
     foreach {tracking minimum extra} {direct 0 {} sparse 1023 asyncLogSparse} {
         foreach {scenario description expected} {
+            stats {statistics distinguish active and queued jobs and return to zero} {1 1}
             close {close waits for a blocked consumer before descriptor reuse} {1 1 1 1}
             overlap {overlapping closes wait for the same drain and admission resumes} {1 1 1}
             order {synchronous fallback cannot overtake an older FIFO write} {1 1 1}

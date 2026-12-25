@@ -259,11 +259,7 @@ typedef struct AsyncWriter {
     size_t        pauses;      /* Temporary drain owners, protected by queue lock. */
     Ns_AtomicUint32 drainRequested; /* Consumer control; no producer bookkeeping. */
 
-    struct {
-        size_t queued;         /* Async write jobs queued but not yet active. */
-        char   separation[128]; /* Isolate the producer and consumer gauges. */
-        size_t writing;        /* Async write jobs currently active in the async writer thread. */
-    } stats;
+    size_t        queued;      /* Jobs awaiting detachment, protected by the queue mutex. */
     char          completionSeparation[128]; /* Keep consumer stores off queue state. */
     uint64_t      completedCount; /* Single consumer's completed FIFO prefix. */
     Ns_AtomicUint64 completed;    /* Published only after the I/O attempt finishes. */
@@ -12019,7 +12015,7 @@ NsAsyncWriteSubmit(int fd, void *preparedPtr, void **wakeTokenPtr)
                  * another counter on every enqueue. The detached prefix
                  * and this queue's position together identify the request.
                  */
-                *submittedPtr = writerPtr->dequeued + ++writerPtr->stats.queued;
+                *submittedPtr = writerPtr->dequeued + ++writerPtr->queued;
                 trigger = queuePtr->sockPtr == NULL;
 
                 writePtr->nextPtr = queuePtr->sockPtr;
@@ -12507,16 +12503,15 @@ AsyncWriterFdCacheRemember(AsyncWriterFdCache *cachePtr, AsyncWriterFd *fdPtr,
  *      Write and clear a consumer-owned staging buffer before changing
  *      descriptors, reaching the batch limit, or acknowledging a drain.
  *      The caller owns the buffer and its counters. This function must be
- *      called without the queue mutex; active jobs use the writer's size_t
- *      gauge, not the socket queue's int counter.
+ *      called without the queue mutex.
  *
  * Results:
  *      None. Write failures are reported directly to stderr by the write
  *      helper, avoiding recursion through the logging subsystem.
  *
  * Side effects:
- *      Performs file I/O, publishes the completed FIFO prefix, updates
- *      active-job counters, and resets the supplied buffer length and job
+ *      Performs file I/O, publishes the completed FIFO prefix, and
+ *      resets the supplied buffer length and job
  *      count, including on write failure.
  *
  *----------------------------------------------------------------------
@@ -12529,7 +12524,6 @@ AsyncWriterBatchFlush(AsyncWriter *writerPtr, int fd,
         (void)AsyncWriteSynchronous(fd, buffer, *lengthPtr);
         writerPtr->completedCount += *jobsPtr;
         Ns_AtomicUint64StoreRelease(&writerPtr->completed, writerPtr->completedCount);
-        writerPtr->stats.writing -= *jobsPtr;
         *lengthPtr = 0u;
         *jobsPtr = 0u;
     }
@@ -12617,8 +12611,8 @@ AsyncWriterBatchThread(SpoolerQueue *queuePtr, AsyncWriter *writerPtr)
         Ns_MutexLock(&queuePtr->lock);
         listPtr = queuePtr->sockPtr;
         queuePtr->sockPtr = NULL;
-        writerPtr->dequeued += writerPtr->stats.queued;
-        writerPtr->stats.queued = 0u;
+        writerPtr->dequeued += writerPtr->queued;
+        writerPtr->queued = 0u;
         stopped = queuePtr->stopped;
         shutdown = queuePtr->shutdown;
         Ns_MutexUnlock(&queuePtr->lock);
@@ -12628,7 +12622,6 @@ AsyncWriterBatchThread(SpoolerQueue *queuePtr, AsyncWriter *writerPtr)
 
             Push(listPtr, fifoPtr);
             listPtr = nextPtr;
-            writerPtr->stats.writing++;
         }
         while (fifoPtr != NULL) {
             AsyncWriteData *curPtr = fifoPtr;
@@ -12642,7 +12635,6 @@ AsyncWriterBatchThread(SpoolerQueue *queuePtr, AsyncWriter *writerPtr)
             if (curPtr->bufsize >= writerPtr->batchsize) {
                 (void)AsyncWriteSynchronous(curPtr->fd, curPtr->data, curPtr->bufsize);
                 Ns_AtomicUint64StoreRelease(&writerPtr->completed, ++writerPtr->completedCount);
-                writerPtr->stats.writing--;
             } else {
                 fd = curPtr->fd;
                 memcpy(buffer + length, curPtr->data, curPtr->bufsize);
@@ -12966,9 +12958,7 @@ AsyncLogfileCloseObjCmd(ClientData UNUSED(clientData), Tcl_Interp *interp, TCL_S
  *        writing  - async write jobs currently active in the async writer
  *                   thread.
  *
- *      These values are current gauges, not cumulative counters.  If the
- *      asynchronous logfile writer has not been initialized, the command
- *      reports zero values.
+ *      The result is empty when the asynchronous writer is disabled.
  *
  * Results:
  *      Standard Tcl result.  On success, the interpreter result is a
@@ -12993,11 +12983,25 @@ AsyncLogfileStatsObjCmd
         AsyncWriter *writerPtr = AsyncWriterGet();
 
         if (writerPtr != NULL) {
+            SpoolerQueue *queuePtr = writerPtr->firstPtr;
+            size_t        queued;
+            uint64_t      writing;
+
+            /*
+             * Freeze enqueue and detachment while sampling the completed
+             * FIFO prefix. Only the count is needed, so a relaxed load
+             * suffices. The writer never holds this lock during file I/O.
+             */
+            Ns_MutexLock(&queuePtr->lock);
+            queued = writerPtr->queued;
+            writing = writerPtr->dequeued - Ns_AtomicUint64LoadRelaxed(&writerPtr->completed);
+            Ns_MutexUnlock(&queuePtr->lock);
+
             Tcl_ListObjAppendElement(interp, listObj, NsAtomObj(NS_ATOM_writing));
-            Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)writerPtr->stats.writing));
+            Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)writing));
 
             Tcl_ListObjAppendElement(interp, listObj, NsAtomObj(NS_ATOM_queued));
-            Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)writerPtr->stats.queued));
+            Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)queued));
         }
         Tcl_SetObjResult(interp, listObj);
     }

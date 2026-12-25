@@ -449,6 +449,19 @@ namespace eval ::asyncLogTest {
         set payload [string repeat x 4194304]
         try {
             switch -- $scenario {
+                stats {
+                    # The FIFO holds the consumer while a second job queues.
+                    ns_asynclogfile write -sanitize 0 $fd tail
+                    set busy [ns_asynclogfile stats]
+                    ::asyncLogTest::drain 4194308
+                    ::asyncLogTest::closeLog $fd
+                    ::asyncLogTest::waitFor {
+                        set idle [ns_asynclogfile stats]
+                        expr {[dict get $idle writing] == 0 && [dict get $idle queued] == 0}
+                    } {async writer idle}
+                    set result [list [expr {[dict get $busy writing] > 0}] \
+                                     [expr {[dict get $busy queued] > 0}]]
+                }
                 close {
                     ::asyncLogTest::start closer [list ns_asynclogfile close $fd] [list $fd]
                     ::asyncLogTest::waitStopped
