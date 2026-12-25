@@ -11703,9 +11703,12 @@ NsAsyncWriterQueueEnable(void)
                  * Start after publication so the worker can obtain its
                  * context through AsyncWriterGet(). Earlier submissions
                  * remain queued, with their wakeup pending on the pipe.
+                 *
+                 * This process-wide writer is not joined by the driver queue
+                 * shutdown code. Detach it so its thread resources are reclaimed
+                 * on exit. Shutdown still waits for the bounded drain below.
                  */
-                Ns_ThreadCreate(AsyncWriterThread, queuePtr, 0,
-                                &queuePtr->thread);
+                Ns_ThreadCreate(AsyncWriterThread, queuePtr, 0, NULL);
             }
 
             Ns_MutexUnlock(&reqLock);

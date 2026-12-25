@@ -8,6 +8,10 @@ if {$::tcl_version < 8.6} {package require try}
 
 source [file join [file dirname [info script]] async-log-support.tcl]
 
+test async-log-detached {the process-wide log writer is detached} -constraints asyncLogChild -body {
+    ::asyncLogTest::run detached startup 0
+} -result 1
+
 # Batching, flush deadlines and descriptor cache lifetime.
 foreach {mode size} {disabled 0 small 4 enabled 64kB} {
     foreach {scenario description expected} {

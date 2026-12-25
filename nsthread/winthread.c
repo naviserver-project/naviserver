@@ -695,18 +695,18 @@ NsCreateThread(void *arg, ssize_t stacksize, Ns_Thread *threadPtr)
     flags = ((threadPtr != NULL) ? CREATE_SUSPENDED : 0u);
     argPtr = ns_malloc(sizeof(ThreadArg));
     argPtr->arg = arg;
-    argPtr->self = NULL;
+    /*
+     * A detached thread can read and free argPtr immediately. Publish
+     * the closed-handle sentinel before starting it. Joinable threads
+     * start suspended until their real handle has been installed.
+     */
+    argPtr->self = (threadPtr == NULL) ? (HANDLE) -1 : NULL;
 
     hdl = _beginthreadex(NULL, (unsigned int)stacksize, ThreadMain, argPtr, flags, &tid);
     if (hdl == 0u) {
         NsThreadFatal("NsCreateThread", "_beginthreadex", errno);
     }
     if (threadPtr == NULL) {
-        /*
-         * Provide a value for the closed handle, since this might be returned
-         * by "ns_thread handle".
-         */
-        argPtr->self = (HANDLE) -1;
         CloseHandle((HANDLE) hdl);
     } else {
         argPtr->self = (HANDLE) hdl;

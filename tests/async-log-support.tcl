@@ -309,6 +309,14 @@ namespace eval ::asyncLogTest {
         foreach fd [dict keys $fds] {catch {closeLog $fd}}
         if {$reader ne ""} {catch {close $reader};set reader {}}
     }
+    proc detached {scenario} {
+        waitFor {
+            set row [lsearch -inline -index 0 -glob [ns_info threads] -asynclogwriter*-]
+            expr {[llength $row] > 0}
+        } {async writer startup}
+        return [lindex $row 3]
+    }
+
     # Batch contents, visibility, descriptor reuse and native thread exit.
     proc batching {scenario} {
         set directory [ns_config async-log-test directory]
