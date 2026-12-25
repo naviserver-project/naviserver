@@ -588,6 +588,13 @@ namespace eval ::asyncLogTest {
         ns_sleep 600ms
         set path [ns_accesslog file]
         ns_http run -timeout 5s [ns_config async-log-test url]/pending-$scenario
+
+        # The response can arrive before nslog runs its server trace.
+        # Wait for the child's sole worker to finish the request, since
+        # unrelated writes can also satisfy the global queue check below.
+        ::asyncLogTest::waitFor {
+            expr {[dict get [ns_server threads] idle] == 1}
+        } {access log trace completion}
         ::asyncLogTest::waitFor {
             set stats [ns_asynclogfile stats]
             expr {[dict get $stats queued]>0 || [dict get $stats writing]>0}
