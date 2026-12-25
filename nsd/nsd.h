@@ -558,7 +558,7 @@ typedef struct Driver {
     int maxline;                        /* Maximum request line size */
     int maxheaders;                     /* Maximum number of request headers */
     Tcl_WideInt readahead;              /* Maximum request size in memory */
-    int queuesize;                      /* Current number of sockets in the queue */
+    Ns_AtomicUint32 queuesize;          /* Sockets accepted but not yet released */
     int maxqueuesize;                   /* Maximum number of sockets in the queue */
     int acceptsize;                     /* Number requests to accept at once */
     int sockacceptlog;                  /* Report, when more than this sockets are received in one step */

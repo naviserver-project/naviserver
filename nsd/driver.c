@@ -1604,6 +1604,11 @@ DriverInit(const char *server, const char *moduleName, const char *threadName,
      */
 
     drvPtr = ns_calloc(1u, sizeof(Driver));
+    /*
+     * Only the driver accepts sockets, but other threads can release
+     * them. The count limits admission and does not publish socket data.
+     */
+    Ns_AtomicUint32Init(&drvPtr->queuesize, 0u);
 
     Ns_MutexInit(&drvPtr->lock);
     Ns_MutexSetName2(&drvPtr->lock, "ns:drv", threadName);
@@ -3966,7 +3971,7 @@ DriverThread(void *arg)
 
             while (acceptMore
                    && attempted < (unsigned int)drvPtr->acceptsize
-                   && drvPtr->queuesize < drvPtr->maxqueuesize) {
+                   && Ns_AtomicUint32LoadRelaxed(&drvPtr->queuesize) < (uint32_t)drvPtr->maxqueuesize) {
                 bool retryRound = NS_FALSE;
                 bool stopAccepting = NS_FALSE;
 
@@ -3977,7 +3982,7 @@ DriverThread(void *arg)
                      * Keep both limits strict across multiple bind addresses.
                      */
                     if (attempted >= (unsigned int)drvPtr->acceptsize
-                        || drvPtr->queuesize >= drvPtr->maxqueuesize) {
+                        || Ns_AtomicUint32LoadRelaxed(&drvPtr->queuesize) >= (uint32_t)drvPtr->maxqueuesize) {
                         break;
                     }
 
@@ -4963,7 +4968,7 @@ SockRecyclePop(Driver *drvPtr)
                    sockPtr->flags,
                    (void *)sockPtr->nextPtr,
                    NsSockDeliveryRefs((Ns_Sock *)sockPtr),
-                   drvPtr->queuesize);
+                   (unsigned int)Ns_AtomicUint32LoadRelaxed(&drvPtr->queuesize));
         }
         assert((sockPtr->flags & NS_CONN_SOCK_RECYCLED) != 0u);
 
@@ -5063,7 +5068,7 @@ SockAccept(Driver *drvPtr, NS_SOCKET sock, Sock **sockPtrPtr, const Ns_Time *now
         }
 
         sockPtr->acceptTime = *nowPtr;
-        drvPtr->queuesize++;
+        (void)Ns_AtomicUint32FetchAddRelaxed(&drvPtr->queuesize, 1u);
 
         if (status == NS_DRIVER_ACCEPT_DATA) {
 
@@ -5253,7 +5258,9 @@ SockReleaseEx(Sock *sockPtr, SockState reason, int err, bool keep)
 
     NsSlsCleanup(sockPtr);
 
-    drvPtr->queuesize--;
+    if (unlikely(!Ns_AtomicUint32DecrIfPositiveRelaxed(&drvPtr->queuesize))) {
+        Ns_Log(Warning, "SockReleaseEx: driver %s queue size is already zero", drvPtr->threadName);
+    }
 
     if (sockPtr->reqPtr != NULL) {
         RequestFree(sockPtr, "SockRelease");
