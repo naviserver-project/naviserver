@@ -1883,10 +1883,8 @@ HttpQueueObjCmd(
  *          temporary file (name of which can be obtained by -file).
  *
  *      -decompress
- *          This flag tells the task to automatically decompress
- *          gzip'ed content. At the time of [ns_http wait] the
- *          content may have been received and left compressed
- *          already, so setting this flag may have no effect.
+ *          Ignored. The queue command selects automatic decompression
+ *          unless -raw is specified.
  *
  *       We should eliminate above options from the API at some time.
  *       At the moment they are declared deprecated but the old
@@ -1974,7 +1972,6 @@ HttpWaitObjCmd(
 
         if (binary != 0) {
             Ns_Log(Deprecated, "ns_http_wait: -binary option is deprecated");
-            httpPtr->flags |= NS_HTTP_FLAG_BINARY;
         }
         if (spoolLimit > -1) {
             Ns_Log(Deprecated, "ns_http_wait: -spoolsize option is deprecated");
@@ -2009,17 +2006,22 @@ HttpWaitObjCmd(
         if (timeoutPtr == NULL) {
             timeoutPtr = httpPtr->timeout;
         }
-        /*
-         * Always decompress when necessary. Here we do not have the
-         * "-raw" option, since we do not need backward compatibility.
-         */
-        httpPtr->flags |= NS_HTTP_FLAG_DECOMPRESS;
 
+        /*
+         * HttpQueue selected decompression before dispatch. Leave the
+         * flags to the task while it processes the response headers.
+         */
         rc = Ns_TaskWait(httpPtr->task, timeoutPtr);
         Ns_Log(Ns_LogTaskDebug, "HttpWaitObjCmd: Ns_TaskWait returns %s",
                Ns_ReturnCodeString(rc));
 
         if (likely(rc == NS_OK)) {
+#ifdef NS_WITH_DEPRECATED
+            /* The legacy -binary option only affects result conversion. */
+            if (binary != 0) {
+                httpPtr->flags |= NS_HTTP_FLAG_BINARY;
+            }
+#endif
             result = HttpGetResult(interp, httpPtr);
         } else {
             HttpCancel(httpPtr);
