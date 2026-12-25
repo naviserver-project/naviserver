@@ -280,6 +280,23 @@ test ns_thread-2.7 {thread using atom table} -body {
 
 
 
+test ns_thread-2.8 {concurrent Tcl threads get distinct name suffixes} -body {
+    set threads {}
+    for {set i 0} {$i < 16} {incr i} {
+        lappend threads [ns_thread create -name seq {ns_thread name}]
+    }
+    set suffixes {}
+    foreach thread $threads {
+        set name [ns_thread wait $thread]
+        if {[regexp {^-tcl-seq:([0-9]+)-$} $name _ suffix]} {
+            lappend suffixes $suffix
+        }
+    }
+    llength [lsort -unique $suffixes]
+} -cleanup {
+    unset -nocomplain threads i thread name suffixes suffix _
+} -result 16
+
 test ns_thread-3.1 {create and destroy a mutex} -body {
     set mutex [ns_mutex create]
     ns_mutex destroy $mutex

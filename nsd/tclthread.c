@@ -30,7 +30,8 @@ typedef struct TclThreadArg {
     char        script[1];
 } TclThreadArg;
 
-static Ns_Tls argtls = NULL;
+static Ns_Tls          argtls = NULL;
+static Ns_AtomicUint64 nextThreadId;
 
 /*
  * Local functions defined in this file
@@ -2100,8 +2101,7 @@ static void ThreadArgFree(void *arg)
  *
  * InitializeTls --
  *
- *      Initialize once the data structures needed for thread local
- *      storage.
+ *      Initialize the Tcl thread argument slot and name sequence once.
  *
  * Results:
  *      Boolean value, has to return NS_TRUE for Windows compatibility.
@@ -2119,6 +2119,7 @@ static bool InitializeTls(void) {
 #endif
 
     Ns_TlsAlloc(&argtls, ThreadArgFree);
+    Ns_AtomicUint64Init(&nextThreadId, 0u);
 
 #if defined(_WIN32) || defined(HAVE_PTHREAD)
      Ns_MasterUnlock();
@@ -2170,10 +2171,10 @@ NsTclThread(void *arg)
     Ns_TlsSet(&argtls, argPtr);
 
     if (argPtr->threadName != NULL) {
-        static uintptr_t id = 0u;
+        /* Only the suffix must be unique. No other state is published. */
+        const uint64_t id = Ns_AtomicUint64FetchAddRelaxed(&nextThreadId, 1u);
 
-        Ns_ThreadSetName("-tcl-%s:%" PRIuPTR "-",
-                         argPtr->threadName, id++);
+        Ns_ThreadSetName("-tcl-%s:%" PRIu64 "-", argPtr->threadName, id);
     }
 
     detached = argPtr->detached;
