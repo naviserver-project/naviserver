@@ -57,15 +57,16 @@ mutex-diagnostics-test$(EXEEXT): mutex-diagnostics-test.o $(LIBFILE)
 mutex-diagnostics-test.o: mutex-diagnostics-test.c mutex.c thread.h ../include/nsthread.h
 
 atomictest$(EXEEXT): atomictest.o $(LIBFILE)
-	$(CC) $(LDFLAGS) -o $@ atomictest.o $(PGMLIBS) $(CCLIBS)
+	$(CC) $(LDFLAGS) -o $@ atomictest.o $(PGMLIBS) $(CCLIBS) $(CCRPATH)
 
 atomic-fallback-test$(EXEEXT): atomic-fallback-test.o $(LIBFILE)
-	$(CC) $(LDFLAGS) -o $@ atomic-fallback-test.o $(PGMLIBS) $(CCLIBS)
+	$(CC) $(LDFLAGS) -o $@ atomic-fallback-test.o $(PGMLIBS) $(CCLIBS) $(CCRPATH)
 
 atomictest.o: atomictest.c ../include/nsthread.h
 atomic-fallback-test.o: atomic-fallback-test.c atomictest.c atomic.c thread.h ../include/nsthread.h
 
 clean-atomic:
 	$(RM) atomictest$(EXEEXT) atomic-fallback-test$(EXEEXT) atomictest.o atomic-fallback-test.o rwlock-stats-test$(EXEEXT) rwlock-stats-test.o
+	$(RM) mutex-timing-test$(EXEEXT) mutex-timing-test.o mutex-diagnostics-test$(EXEEXT) mutex-diagnostics-test.o
 # \
 !endif

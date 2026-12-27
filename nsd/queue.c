@@ -2734,7 +2734,7 @@ retry:
          * We are done with the headers, reset these for further reuse.
          */
         Ns_SetTrunc(connPtr->headers, 0);
-
+        argPtr->connPtr = NULL;
         Ns_AtomicUint32StoreRelease(&argPtr->state, connThread_ready);
         Ns_MutexUnlock(tqueueLockPtr);
 
