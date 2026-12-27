@@ -94,8 +94,6 @@ typedef struct ServData {
     const char *allowed;
 } ServData;
 
-const char *NS_EMPTY_STRING = "";
-
 /*
  * Local functions defined in this file
  */
