@@ -354,8 +354,11 @@ ns_section ns/server/$server/httpclient {
         # Accept self-signed certificates from any IP address:
         #ns_param validationException {accept self-signed-certificate}
 
-        # Accept all validation errors from any IP address (like disabled validation, but collects certificates)
-        ns_param validationException {accept *}
+        # During an upgrade, temporarily enable this rule if ns_http data
+        # collection must continue while you review certificate validation errors.
+        # It accepts and logs errors from all destinations. After the review,
+        # disable it again or replace it with scoped exceptions.
+        #ns_param validationException {accept *}
     }
 
     #------------------------------------------------------------------
