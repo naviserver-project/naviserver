@@ -150,26 +150,41 @@ Ns_ModuleLoad(Tcl_Interp *interp, const char *server, const char *module, const 
         status = NS_ERROR;
 
     } else {
-        Tcl_PackageInitProc  *tclInitProc = NULL, *moduleVersionAddr = NULL;
-        int                   rc;
-        bool                  privateInterp = (interp == NULL);
-        Tcl_LoadHandle        lh = NULL;
-        Tcl_FSUnloadFileProc *uPtr;
+        Ns_ModuleInitProc *initProc = NULL;
+        bool               hasModuleVersion;
+        bool               privateInterp = (interp == NULL);
+        Tcl_LoadHandle     lh = NULL;
+        int                rc;
 
         if (privateInterp) {
             interp = NsTclCreateInterp();
         }
-        /*
-         * The 3rd arg of Tcl_FSLoadFile is the 1st symbol, typically
-         * "Ns_ModuleInit".  The 4th arg of Tcl_FSLoadFile is the 2nd
-         * symbol, hardcoded here to "Ns_ModuleVersion".
-         *
-         * Note that this is a little bit hacky, since the intention of
-         * the Tcl interface is to return here the safeInitProc, which is
-         * a procPtr and not a pointer to a global variable (object pointer).
-         */
-        rc = Tcl_FSLoadFile(interp, pathObj, init, "Ns_ModuleVersion",
-                            &tclInitProc, &moduleVersionAddr, &lh, &uPtr);
+#ifdef NS_TCL_PRE86
+        {
+            Tcl_PackageInitProc  *tclInitProc = NULL, *moduleVersionAddr = NULL;
+            Tcl_FSUnloadFileProc *unloadProc;
+
+            rc = Tcl_FSLoadFile(interp, pathObj, init, "Ns_ModuleVersion",
+                                &tclInitProc, &moduleVersionAddr, &lh, &unloadProc);
+            initProc = (Ns_ModuleInitProc *)(ns_funcptr_t)tclInitProc;
+            hasModuleVersion = (moduleVersionAddr != NULL);
+        }
+#else
+        {
+            const char *symbolNames[] = {init, "Ns_ModuleVersion", NULL};
+            void       *symbols[2] = {NULL, NULL};
+
+            /*
+             * Resolve the required symbols during loading so Tcl can unload
+             * the library if either lookup fails.
+             */
+            rc = Tcl_LoadFile(interp, pathObj, symbolNames, 0, symbols, &lh);
+            if (symbols[0] != NULL) {
+                memcpy(&initProc, &symbols[0], sizeof(initProc));
+            }
+            hasModuleVersion = (symbols[1] != NULL);
+        }
+#endif
 
         Tcl_DecrRefCount(pathObj);
 
@@ -185,17 +200,15 @@ Ns_ModuleLoad(Tcl_Interp *interp, const char *server, const char *module, const 
                 Tcl_DeleteInterp(interp);
             }
 
-            if (tclInitProc == NULL) {
+            if (initProc == NULL) {
                 Ns_Log(Error, "modload: %s: %s: symbol not found", file, init);
                 status = NS_ERROR;
             }
-            if (moduleVersionAddr == NULL) {
+            if (!hasModuleVersion) {
                 Ns_Log(Error, "modload: %s: %s: symbol not found", file, "Ns_ModuleVersion");
                 status = NS_ERROR;
             }
             if (status == NS_OK) {
-                Ns_ModuleInitProc *initProc = (Ns_ModuleInitProc *)(ns_funcptr_t)tclInitProc;
-
                 /*
                  * Calling Ns_ModuleInit()
                  */
