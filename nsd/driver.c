@@ -225,8 +225,8 @@ typedef struct AsyncWriter {
     SpoolerQueue *firstPtr;    /* List of writer threads */
 
     struct {
-        size_t queued;         /* Async write jobs queued but not yet active. */
-        size_t writing;        /* Async write jobs currently active in the async writer thread. */
+        Ns_AtomicUint64 queued;          /* Async write jobs queued but not yet active. */
+        Ns_AtomicUint64 writing;        /* Async write jobs currently active in the async writer thread. */
     } stats;
 } AsyncWriter;
 
@@ -11250,6 +11250,8 @@ NsAsyncWriterQueueEnable(void)
                     Ns_Fatal("ns_sockpair() failed: %s", ns_sockstrerror(ns_sockerrno));
                 }
 
+                Ns_AtomicUint64Init(&writerPtr->stats.queued, 0u);
+                Ns_AtomicUint64Init(&writerPtr->stats.writing, 0u);
                 writerPtr->firstPtr = queuePtr;
                 asyncWriter = writerPtr;
                 Ns_AtomicUint32StoreRelease(&asyncWriterReady, 1u);
@@ -11443,7 +11445,7 @@ AsyncWriteEnqueue(int fd, const char *buffer, size_t nbyte)
         trigger = queuePtr->sockPtr == NULL;
         newPtr->nextPtr = queuePtr->sockPtr;
         queuePtr->sockPtr = newPtr;
-        writerPtr->stats.queued++;
+        (void)Ns_AtomicUint64FetchAddRelaxed(&writerPtr->stats.queued, 1u);
         queued = NS_TRUE;
     }
 
@@ -11572,13 +11574,13 @@ AsyncWriterRelease(AsyncWriteData *wdPtr)
  *----------------------------------------------------------------------
  */
 static void
-AsyncWriterDrainList(AsyncWriteData **listPtr, size_t *counterPtr,
+AsyncWriterDrainList(AsyncWriteData **listPtr, Ns_AtomicUint64 *counterPtr,
                      SpoolerQueue *queuePtr, bool activeList,
                      const char *msg)
     NS_GNUC_NONNULL(1,2,3,5);
 
 static void
-AsyncWriterDrainList(AsyncWriteData **listPtr, size_t *counterPtr,
+AsyncWriterDrainList(AsyncWriteData **listPtr, Ns_AtomicUint64 *counterPtr,
                      SpoolerQueue *queuePtr, bool activeList,
                      const char *msg)
 {
@@ -11592,9 +11594,6 @@ AsyncWriterDrainList(AsyncWriteData **listPtr, size_t *counterPtr,
 
         nextPtr = curPtr->nextPtr;
 
-        assert(*counterPtr > 0u);
-        (*counterPtr)--;
-
         written = ns_write(curPtr->fd, curPtr->buf, curPtr->bufsize);
         if (unlikely(written != (ssize_t)curPtr->bufsize)) {
             WriteWarningRaw(msg, curPtr->fd, curPtr->bufsize, written);
@@ -11605,6 +11604,7 @@ AsyncWriterDrainList(AsyncWriteData **listPtr, size_t *counterPtr,
             queuePtr->queuesize--;
         }
 
+        (void)Ns_AtomicUint64FetchSubRelaxed(counterPtr, 1u);
         AsyncWriterRelease(curPtr);
         curPtr = nextPtr;
     }
@@ -11668,33 +11668,29 @@ AsyncWriterThread(void *arg)
                 Ns_Fatal("asynclogwriter: trigger ns_recv() failed: %s",
                          ns_sockstrerror(ns_sockerrno));
             }
-            if (queuePtr->stopped) {
-                AsyncWriteData *queuedPtr;
+            {
+                AsyncWriteData *queuedPtr = NULL;
+                bool            draining;
 
-                /*
-                 * Drain active writer jobs. These jobs are on writePtr and are counted
-                 * both in writerPtr->stats.writing and queuePtr->queuesize.
-                 */
-                AsyncWriterDrainList(&writePtr, &writerPtr->stats.writing,
-                                     queuePtr, NS_TRUE, "drain writer");
-
-                /*
-                 * Detach queued-but-not-yet-active jobs under the queue lock. These jobs
-                 * are counted in writerPtr->stats.queued, but not in queuePtr->queuesize.
-                 */
                 Ns_MutexLock(&queuePtr->lock);
-                queuedPtr = queuePtr->sockPtr;
-                queuePtr->sockPtr = NULL;
+                draining = queuePtr->stopped;
+                if (draining) {
+                    stopping = queuePtr->shutdown;
+                    queuedPtr = queuePtr->sockPtr;
+                    queuePtr->sockPtr = NULL;
+                }
                 Ns_MutexUnlock(&queuePtr->lock);
 
-                AsyncWriterDrainList(&queuedPtr, &writerPtr->stats.queued,
-                                     queuePtr, NS_FALSE, "drain queue");
+                if (draining) {
+                    AsyncWriterDrainList(&writePtr, &writerPtr->stats.writing,
+                                         queuePtr, NS_TRUE, "drain writer");
+                    AsyncWriterDrainList(&queuedPtr, &writerPtr->stats.queued,
+                                         queuePtr, NS_FALSE, "drain queue");
 
-                /*
-                 * Notify the caller, normally NsAsyncWriterQueueDisable(), that the
-                 * async writer queue has been drained.
-                 */
-                Ns_CondBroadcast(&queuePtr->cond);
+                    Ns_MutexLock(&queuePtr->lock);
+                    Ns_CondBroadcast(&queuePtr->cond);
+                    Ns_MutexUnlock(&queuePtr->lock);
+                }
             }
         }
 
@@ -11710,8 +11706,6 @@ AsyncWriterThread(void *arg)
 
             nextPtr = curPtr->nextPtr;
             status = NS_OK;
-
-            QueueStatsDecr(writerPtr->stats.writing, "async writer writing");
 
             /*
              * Write the actual data and allow for partial write operations.
@@ -11729,6 +11723,7 @@ AsyncWriterThread(void *arg)
             }
 
             if (unlikely(status != NS_OK)) {
+                (void)Ns_AtomicUint64FetchSubRelaxed(&writerPtr->stats.writing, 1u);
                 AsyncWriterRelease(curPtr);
                 queuePtr->queuesize--;
             } else {
@@ -11740,8 +11735,8 @@ AsyncWriterThread(void *arg)
                  */
                 if (curPtr->size > 0u) {
                     Push(curPtr, writePtr);
-                    writerPtr->stats.writing++;
                 } else {
+                    (void)Ns_AtomicUint64FetchSubRelaxed(&writerPtr->stats.writing, 1u);
                     AsyncWriterRelease(curPtr);
                     queuePtr->queuesize--;
                 }
@@ -11752,49 +11747,29 @@ AsyncWriterThread(void *arg)
 
 
         /*
-         * Check for shutdown
+         * Transfer queued jobs only while the writer is enabled. A stop
+         * request leaves the jobs for the trigger handler to drain.
          */
-        stopping = queuePtr->shutdown;
-        if (stopping) {
-            curPtr = queuePtr->sockPtr;
-            assert(writePtr == NULL);
-            while (curPtr != NULL) {
-                ssize_t written = ns_write(curPtr->fd, curPtr->buf, curPtr->bufsize);
-                if (unlikely(written != (ssize_t)curPtr->bufsize)) {
-                    WriteWarningRaw("shutdown", curPtr->fd, curPtr->bufsize, written);
-                }
-                curPtr = curPtr->nextPtr;
-            }
-        } else {
-            /*
-             * Add fresh jobs to the writer queue. This means actually to
-             * move jobs from queuePtr->sockPtr (kept name for being able
-             * to use the same queue as above) to the currently active
-             * jobs in queuePtr->curPtr.
-             */
-            Ns_MutexLock(&queuePtr->lock);
+        Ns_MutexLock(&queuePtr->lock);
+        if (!queuePtr->stopped) {
             curPtr = queuePtr->sockPtr;
             queuePtr->sockPtr = NULL;
             while (curPtr != NULL) {
                 nextPtr = curPtr->nextPtr;
-
-                QueueStatsDecr(writerPtr->stats.queued, "async writer queued");
-
+                (void)Ns_AtomicUint64FetchSubRelaxed(&writerPtr->stats.queued, 1u);
                 Push(curPtr, writePtr);
-                writerPtr->stats.writing++;
-
+                (void)Ns_AtomicUint64FetchAddRelaxed(&writerPtr->stats.writing, 1u);
                 queuePtr->queuesize++;
                 curPtr = nextPtr;
             }
-            queuePtr->curPtr = writePtr;
-            Ns_MutexUnlock(&queuePtr->lock);
         }
+        queuePtr->curPtr = writePtr;
+        Ns_MutexUnlock(&queuePtr->lock);
 
     }
 
     PollFree(&pdata);
 
-    queuePtr->stopped = NS_TRUE;
     Ns_Log(Notice, "exiting");
 
 }
@@ -12075,10 +12050,10 @@ AsyncLogfileStatsObjCmd
 
         if (writerPtr != NULL) {
             Tcl_ListObjAppendElement(interp, listObj, NsAtomObj(NS_ATOM_writing));
-            Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)writerPtr->stats.writing));
+            Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)Ns_AtomicUint64LoadRelaxed(&writerPtr->stats.writing)));
 
             Tcl_ListObjAppendElement(interp, listObj, NsAtomObj(NS_ATOM_queued));
-            Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)writerPtr->stats.queued));
+            Tcl_ListObjAppendElement(interp, listObj, Tcl_NewWideIntObj((Tcl_WideInt)Ns_AtomicUint64LoadRelaxed(&writerPtr->stats.queued)));
         }
         Tcl_SetObjResult(interp, listObj);
     }
