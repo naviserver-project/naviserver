@@ -17,7 +17,6 @@
  */
 
 #include "nsd.h"
-#include "nsatomic.h"
 
 #if defined(__GNUC__) || defined(__clang__)
 #  pragma GCC diagnostic push

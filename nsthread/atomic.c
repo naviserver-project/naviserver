@@ -6,8 +6,7 @@
  * Copyright (C) 2026 Gustaf Neumann
  */
 
-#include "../nsd/nsd.h"
-#include "../nsd/nsatomic.h"
+#include "thread.h"
 
 /*
  *----------------------------------------------------------------------
@@ -34,15 +33,48 @@
 void
 Ns_AtomicUint32Init(Ns_AtomicUint32 *atomicPtr, uint32_t value)
 {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     atomicPtr->value = (LONG)value;
 
-#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS)
+#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     __atomic_store_n(&atomicPtr->value, value, __ATOMIC_RELAXED);
 #else
     Ns_MutexInit(&atomicPtr->lock);
     Ns_MutexSetName(&atomicPtr->lock, "atomic");
     atomicPtr->value = value;
+#endif
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * Ns_AtomicUint32Destroy --
+ *
+ *      Release resources associated with an initialized atomic
+ *      unsigned 32-bit integer.
+ *
+ *      The caller must ensure that no thread is accessing atomicPtr and
+ *      that no concurrent atomic operation can begin. The value must
+ *      have been initialized with Ns_AtomicUint32Init().
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Destroys the fallback mutex on platforms without native atomic
+ *      operations. On platforms using MSVC interlocked operations or
+ *      GNU atomic builtins, this function performs no operation. It
+ *      does not free atomicPtr or its enclosing object.
+ *
+ *----------------------------------------------------------------------
+ */
+void
+Ns_AtomicUint32Destroy(Ns_AtomicUint32 *atomicPtr)
+{
+#if !defined(NS_ATOMIC_MUTEX_FALLBACK) && (defined(_MSC_VER) || defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS))
+    (void)atomicPtr;
+#else
+    Ns_MutexDestroy(&atomicPtr->lock);
 #endif
 }
 
@@ -77,11 +109,11 @@ Ns_AtomicUint32Init(Ns_AtomicUint32 *atomicPtr, uint32_t value)
 uint32_t
 Ns_AtomicUint32ExchangeRelaxed(Ns_AtomicUint32 *atomicPtr, uint32_t value)
 {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     return (uint32_t)InterlockedExchange(&atomicPtr->value,
                                               (LONG)value);
 
-#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS)
+#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     return __atomic_exchange_n(&atomicPtr->value,
                                value,
                                __ATOMIC_RELAXED);
@@ -125,10 +157,10 @@ Ns_AtomicUint32ExchangeRelaxed(Ns_AtomicUint32 *atomicPtr, uint32_t value)
 void
 Ns_AtomicUint32StoreRelaxed(Ns_AtomicUint32 *atomicPtr, uint32_t value)
 {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     (void)InterlockedExchange(&atomicPtr->value, (LONG)value);
 
-#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS)
+#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     __atomic_store_n(&atomicPtr->value,
                      value,
                      __ATOMIC_RELAXED);
@@ -170,9 +202,9 @@ Ns_AtomicUint32StoreRelaxed(Ns_AtomicUint32 *atomicPtr, uint32_t value)
 uint32_t
 Ns_AtomicUint32LoadRelaxed(Ns_AtomicUint32 *atomicPtr)
 {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     return (uint32_t)InterlockedCompareExchange(&atomicPtr->value, 0, 0);
-#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS)
+#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     return __atomic_load_n(&atomicPtr->value, __ATOMIC_RELAXED);
 #else
     uint32_t value;
@@ -210,10 +242,10 @@ Ns_AtomicUint32LoadRelaxed(Ns_AtomicUint32 *atomicPtr)
 uint32_t
 Ns_AtomicUint32FetchOrRelaxed(Ns_AtomicUint32 *atomicPtr, uint32_t mask)
 {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     return (uint32_t)InterlockedOr(&atomicPtr->value, (LONG)mask);
 
-#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS)
+#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     return __atomic_fetch_or(&atomicPtr->value,
                              mask,
                              __ATOMIC_RELAXED);
@@ -255,10 +287,10 @@ Ns_AtomicUint32FetchOrRelaxed(Ns_AtomicUint32 *atomicPtr, uint32_t mask)
 uint32_t
 Ns_AtomicUint32FetchAndRelaxed(Ns_AtomicUint32 *atomicPtr, uint32_t mask)
 {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     return (uint32_t)InterlockedAnd(&atomicPtr->value, (LONG)mask);
 
-#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS)
+#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     return __atomic_fetch_and(&atomicPtr->value,
                               mask,
                               __ATOMIC_RELAXED);
@@ -304,14 +336,14 @@ Ns_AtomicUint32FetchAndRelaxed(Ns_AtomicUint32 *atomicPtr, uint32_t mask)
 uint32_t
 Ns_AtomicUint32LoadAcquire(Ns_AtomicUint32 *atomicPtr)
 {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     /*
      * InterlockedCompareExchange provides ordering stronger than the
      * acquire semantics required by this interface.
      */
     return (uint32_t)InterlockedCompareExchange(&atomicPtr->value, 0, 0);
 
-#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS)
+#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     return __atomic_load_n(&atomicPtr->value, __ATOMIC_ACQUIRE);
 
 #else
@@ -359,14 +391,14 @@ Ns_AtomicUint32LoadAcquire(Ns_AtomicUint32 *atomicPtr)
 void
 Ns_AtomicUint32StoreRelease(Ns_AtomicUint32 *atomicPtr, uint32_t value)
 {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     /*
      * InterlockedExchange provides ordering stronger than the release
      * semantics required by this interface.
      */
     (void)InterlockedExchange(&atomicPtr->value, (LONG)value);
 
-#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS)
+#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     __atomic_store_n(&atomicPtr->value, value, __ATOMIC_RELEASE);
 
 #else
@@ -409,10 +441,10 @@ Ns_AtomicUint32StoreRelease(Ns_AtomicUint32 *atomicPtr, uint32_t value)
 uint32_t
 Ns_AtomicUint32FetchOrRelease(Ns_AtomicUint32 *atomicPtr, uint32_t mask)
 {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     return (uint32_t)InterlockedOr(&atomicPtr->value, (LONG)mask);
 
-#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS)
+#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     return __atomic_fetch_or(&atomicPtr->value,
                              mask,
                              __ATOMIC_RELEASE);
@@ -459,10 +491,10 @@ Ns_AtomicUint32FetchOrRelease(Ns_AtomicUint32 *atomicPtr, uint32_t mask)
 uint32_t
 Ns_AtomicUint32FetchAndRelease(Ns_AtomicUint32 *atomicPtr, uint32_t mask)
 {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     return (uint32_t)InterlockedAnd(&atomicPtr->value, (LONG)mask);
 
-#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS)
+#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
     return __atomic_fetch_and(&atomicPtr->value,
                               mask,
                               __ATOMIC_RELEASE);
@@ -476,6 +508,240 @@ Ns_AtomicUint32FetchAndRelease(Ns_AtomicUint32 *atomicPtr, uint32_t mask)
     Ns_MutexUnlock(&atomicPtr->lock);
 
     return previous;
+#endif
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * Ns_AtomicUint32FetchAddRelaxed --
+ *
+ *      Atomically add value to the unsigned 32-bit integer referenced
+ *      by atomicPtr.
+ *
+ *      This operation uses relaxed memory ordering. It guarantees atomic
+ *      modification of the value but does not establish synchronization
+ *      with other memory accesses.
+ *
+ * Results:
+ *      The value held by atomicPtr before the addition.
+ *
+ * Side effects:
+ *      Updates the value referenced by atomicPtr. Unsigned overflow wraps
+ *      modulo UINT32_MAX + 1.
+ *
+ *----------------------------------------------------------------------
+ */
+uint32_t
+Ns_AtomicUint32FetchAddRelaxed(Ns_AtomicUint32 *atomicPtr, uint32_t value)
+{
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    /*
+     * InterlockedExchangeAdd() provides stronger ordering than relaxed,
+     * but MSVC does not provide a portable weaker variant for all
+     * supported targets.
+     */
+    return (uint32_t)InterlockedExchangeAdd(&atomicPtr->value,
+                                            (LONG)value);
+
+#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    return __atomic_fetch_add(&atomicPtr->value,
+                              value,
+                              __ATOMIC_RELAXED);
+
+#else
+    uint32_t previous;
+
+    Ns_MutexLock(&atomicPtr->lock);
+    previous = atomicPtr->value;
+    atomicPtr->value += value;
+    Ns_MutexUnlock(&atomicPtr->lock);
+
+    return previous;
+#endif
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * Ns_AtomicUint32FetchSubAcqRel --
+ *
+ *      Atomically subtract value from the unsigned 32-bit integer
+ *      referenced by atomicPtr.
+ *
+ *      This operation uses acquire-release memory ordering. Prior writes
+ *      by the current thread are published by the release part, while the
+ *      acquire part makes writes published through the same atomic object
+ *      visible to the thread performing this operation.
+ *
+ * Results:
+ *      The value held by atomicPtr before the subtraction.
+ *
+ * Side effects:
+ *      Updates the value referenced by atomicPtr. The caller must prevent
+ *      unintended unsigned underflow.
+ *
+ *----------------------------------------------------------------------
+ */
+
+uint32_t
+Ns_AtomicUint32FetchSubAcqRel(Ns_AtomicUint32 *atomicPtr, uint32_t value)
+{
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    /*
+     * InterlockedExchangeAdd() is a full-barrier operation and therefore
+     * provides at least acquire-release ordering. Form the negative
+     * increment using unsigned arithmetic to avoid signed negation
+     * overflow for LONG_MIN.
+     */
+    const LONG delta = (LONG)(0u - value);
+
+    return (uint32_t)InterlockedExchangeAdd(&atomicPtr->value, delta);
+
+#elif defined(HAVE_GNU_ATOMIC_UINT32_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    return __atomic_fetch_sub(&atomicPtr->value,
+                              value,
+                              __ATOMIC_ACQ_REL);
+
+#else
+    uint32_t previous;
+
+    /*
+     * The mutex provides stronger synchronization than acquire-release
+     * ordering.
+     */
+    Ns_MutexLock(&atomicPtr->lock);
+    previous = atomicPtr->value;
+    atomicPtr->value -= value;
+    Ns_MutexUnlock(&atomicPtr->lock);
+
+    return previous;
+#endif
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * Ns_AtomicUint64Init --
+ *
+ *      Initialize before publishing the object to other threads. On platforms
+ *      without native 64-bit atomics, also initialize the fallback mutex.
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Initializes the value and fallback synchronization state.
+ *
+ *----------------------------------------------------------------------
+ */
+void
+Ns_AtomicUint64Init(Ns_AtomicUint64 *atomicPtr, uint64_t value)
+{
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    atomicPtr->value = (LONG64)value;
+#elif defined(HAVE_GNU_ATOMIC_UINT64_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    __atomic_store_n(&atomicPtr->value, value, __ATOMIC_RELAXED);
+#else
+    Ns_MutexInit(&atomicPtr->lock);
+    Ns_MutexSetName(&atomicPtr->lock, "atomic64");
+    atomicPtr->value = value;
+#endif
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * Ns_AtomicUint64Destroy --
+ *
+ *      Release fallback resources after all access to the object has ceased.
+ *      The object must have been initialized with Ns_AtomicUint64Init().
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Destroys the fallback mutex; no operation for native implementations.
+ *
+ *----------------------------------------------------------------------
+ */
+void
+Ns_AtomicUint64Destroy(Ns_AtomicUint64 *atomicPtr)
+{
+#if !defined(NS_ATOMIC_MUTEX_FALLBACK) && (defined(_MSC_VER) || defined(HAVE_GNU_ATOMIC_UINT64_BUILTINS))
+    (void)atomicPtr;
+#else
+    Ns_MutexDestroy(&atomicPtr->lock);
+#endif
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * Ns_AtomicUint64FetchAddRelaxed --
+ *
+ *      Atomically add value, with unsigned wraparound modulo 2^64. Relaxed
+ *      ordering does not synchronize accesses to unrelated memory. MSVC and
+ *      mutex implementations may provide stronger ordering.
+ *
+ * Results:
+ *      The value immediately before the addition.
+ *
+ * Side effects:
+ *      Updates the initialized atomic integer.
+ *
+ *----------------------------------------------------------------------
+ */
+uint64_t
+Ns_AtomicUint64FetchAddRelaxed(Ns_AtomicUint64 *atomicPtr, uint64_t value)
+{
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    return (uint64_t)InterlockedExchangeAdd64(&atomicPtr->value, (LONG64)value);
+#elif defined(HAVE_GNU_ATOMIC_UINT64_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    return __atomic_fetch_add(&atomicPtr->value, value, __ATOMIC_RELAXED);
+#else
+    uint64_t previous;
+
+    Ns_MutexLock(&atomicPtr->lock);
+    previous = atomicPtr->value;
+    atomicPtr->value += value;
+    Ns_MutexUnlock(&atomicPtr->lock);
+
+    return previous;
+#endif
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * Ns_AtomicUint64LoadRelaxed --
+ *
+ *      Read an initialized atomic integer without synchronizing unrelated
+ *      memory. MSVC and mutex implementations may provide stronger ordering.
+ *
+ * Results:
+ *      The current value.
+ *
+ * Side effects:
+ *      Temporarily acquires the fallback mutex where needed.
+ *
+ *----------------------------------------------------------------------
+ */
+uint64_t
+Ns_AtomicUint64LoadRelaxed(Ns_AtomicUint64 *atomicPtr)
+{
+#if defined(_MSC_VER) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    return (uint64_t)InterlockedCompareExchange64(&atomicPtr->value, 0, 0);
+#elif defined(HAVE_GNU_ATOMIC_UINT64_BUILTINS) && !defined(NS_ATOMIC_MUTEX_FALLBACK)
+    return __atomic_load_n(&atomicPtr->value, __ATOMIC_RELAXED);
+#else
+    uint64_t value;
+
+    Ns_MutexLock(&atomicPtr->lock);
+    value = atomicPtr->value;
+    Ns_MutexUnlock(&atomicPtr->lock);
+
+    return value;
 #endif
 }
 
