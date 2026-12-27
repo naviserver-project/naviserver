@@ -143,7 +143,10 @@ ns_section ns/server/default/httpclient {
         # Accept self-signed certificates from any IP address:
         #ns_param validationException {accept self-signed-certificate}
 
-        # Accept all validation errors from any IP address (like disabled validation, but collects certificates)
+        # Preserve outgoing HTTPS behavior during upgrades from NaviServer 4.99.
+        # Accept and log certificate validation errors from all destinations so
+        # ns_http data collection can continue while administrators review failures.
+        # After that review, remove this rule or replace it with scoped exceptions.
         ns_param validationException {accept *}
     }
 
