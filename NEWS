@@ -3,10 +3,17 @@ NaviServer 5.0.8, unreleased
 =======================================
 
  Changes relative to NaviServer 5.0.7:
- 33 files changed, 1095 insertions(+), 182 deletions(-)
+ 39 files changed, 1705 insertions(+), 235 deletions(-)
 
 Security Fixes:
 ---------------
+
+ - HTTP forward proxy: Require an explicit allowhttpproxy policy when
+   enablehttpproxy is enabled. Each rule pairs a direct client IP
+   address or CIDR network with an allowed HTTP or HTTPS origin.
+   GET and POST forwarding returns HTTP 403 for unauthorized requests
+   or when the policy is missing, empty, or invalid. CONNECT retains
+   its existing behavior. (commit bc71aa756)
 
  - TLS listeners: Limit server-side TLS handshakes to 60 seconds so
    clients that do not complete a handshake cannot hold a connection
@@ -71,6 +78,23 @@ Bug Fixes:
    inputs. This resolves qualifier-discard warnings with newer
    string-search declarations. (commit 8189606d1)
 
+ - HTTP keep-alive and pipelining: Check for buffered requests in the
+   driver after it regains socket ownership. This prevents a worker
+   from reading recycled request state and lets pipelined requests
+   continue promptly after a writer response. (commit f0db3d651)
+
+ - Access logs: Find the access-log trace even when other native
+   traces run first. This restores missing entries on the fallback
+   logging path. (commits 2d119468c, dd44a95aa)
+
+ - TLS logging: Report socket read failures once rather than logging
+   the same error in both the TLS receive path and the driver.
+   (commit a64d29f6a)
+
+ - ns_ip: Correct IPv6 address validation with "ns_ip valid -type ipv6".
+   This also allows IPv6 entries in forward-proxy policies to be
+   validated correctly. (commit 7e2bc9eae)
+
 
 Build and Tests:
 ----------------
@@ -91,6 +115,93 @@ Build and Tests:
  - Match numeric connection-channel handles instead of assuming fixed
    IDs. Earlier tests may allocate and close channels before the
    ns_connchan detach tests run. (commit 32add1556)
+
+ - Test forward-proxy policy validation, access-log fallback with
+   multiple native traces, and HTTP pipelining after a writer response.
+
+
+=======================================
+NaviServer 4.99.36, released 2026-12-23
+=======================================
+
+ Changes relative to NaviServer 4.99.35:
+ 36 files changed, 1315 insertions(+), 244 deletions(-)
+
+Security Fixes:
+---------------
+
+ - TLS listeners: Limit server-side TLS handshakes to 60 seconds so
+   clients that do not complete a handshake cannot hold a connection
+   thread indefinitely. Clean up failed and timed-out handshakes.
+   (commit 866cdf933)
+
+
+Bug Fixes:
+----------
+
+ - Connection pools: Synchronize request handoff with worker idle
+   transitions so queued requests are not left waiting while a worker
+   becomes idle. (commit dda4970ef)
+
+ - Shutdown: Avoid a lock inversion when waking idle connection
+   threads whose idle callbacks access the connection pool. This
+   prevents a shutdown deadlock. (commit fce369576)
+
+ - ns_http: Skip TLS shutdown when cancelling an HTTPS request and
+   close the connection directly. This avoids waiting for the peer
+   during cancellation. Adapt the fix to the 4.99 HTTP client, which
+   has no persistent connection pool. (commit b6d380f33)
+
+ - Logging: Prevent recursive Tcl log callbacks from exhausting the
+   stack, including during interpreter initialization on Tcl 8.5.
+   (commit d1223ead1)
+
+ - Log filters: Coordinate concurrent removal with active callbacks,
+   defer reclamation until filters are no longer in use, and run
+   cleanup callbacks outside the registry mutex. Support removal from
+   callbacks without deadlocking. (commit 206406092)
+
+ - Interpreter updates: Reserve update slots under the update mutex
+   so concurrent workers respect the configured update limit.
+   (commit 2a337f207)
+
+ - Virtual hosts: Preserve brackets around IPv6 addresses when
+   registering default-port Host aliases. (commit 822244a88)
+
+ - Query parsing: Preserve decoding failures in parameter names and
+   values even when later fields decode successfully. This allows
+   fallback decoding or error reporting instead of silently accepting
+   a partially decoded query. Guard the ADP debugger against a failed
+   query parse. (commit 55487b3ea)
+
+ - ns_fseekchars: Find matches across read boundaries and return
+   consistent byte offsets despite Tcl channel buffering, encoding,
+   newline translation, and EOF characters. Preserve channel options
+   and use the Tcl channel interface for raw reads.
+   (commit 5e378a4ec)
+
+ - C API: Remove the incorrect pure attribute from the declaration
+   of Ns_LogSeveritySetEnabled, which changes logging state.
+   (commit dc08deefb)
+
+ - String parsing: Correct pointer qualifiers for mutable buffers
+   and read-only search results. Parse header keys and time prefixes
+   from copies instead of modifying const inputs. This resolves
+   qualifier-discard warnings with newer string-search declarations.
+   (commit 68bcb78f1)
+
+
+Build and Tests:
+----------------
+
+ - Add regression coverage for concurrent request handoff, shutdown
+   with idle callbacks, recursive logging and log-filter removal,
+   IPv6 Host aliases, malformed query data, and ns_fseekchars.
+
+ - Adapt the HTTPS cancellation regression to the 4.99 client API
+   and wait for its server handler to finish during test cleanup so
+   later active-connection tests are not affected.
+   (commits 5aca8d8ce, ecf7492ff)
 
 
 =======================================
@@ -911,6 +1022,56 @@ Tests
  - Improved test robustness across platforms (whitespace, collation,
    curl boundary differences).
  - Fixed cross-compilation and deprecated-test failures.
+
+
+=======================================
+NaviServer 4.99.33, released 2025-10-22
+=======================================
+
+ 12 files changed, 143 insertions(+), 42 deletions(-)
+
+Bug Fixes:
+----------
+
+ - ns_fseekchars: Fixed an overlap-accounting bug that could produce
+   incorrect results when searching across read-buffer boundaries.
+   Earlier versions could fail on both very short and large files,
+   depending on buffer size interaction.  (commit 0fee6574 )
+
+ - ns_crypto::scrypt: Fixed argument-order inversion for -r and -p
+   options in the Tcl command interface.  Versions between 4.99.20 (Jun
+   2020) and 4.99.31 produced incorrect, non-RFC-compliant scrypt hashes.
+   NaviServer 5 is unaffected.  (commit d204e225 )
+
+ - ns_internalredirect: Fixed a bug a few years old, where the
+   connection requirement check used the wrong condition, preventing
+   redirects from being executed.  The issue was introduced in
+   November 2023 (shortly after 4.99.19) and is now corrected.  Many
+   thanks to Zoran Vasiljevic for identifying and fixing this bug.
+   (commit bffb05b0 )
+
+Documentation Updates:
+----------------------
+
+ - Clarified the behavior of optional timeout handling in ns_cond
+   wait: explicitly documents that a zero timeout now behaves as an
+   indefinite wait, preserving full backward compatibility.  (Manpage
+   updated in [naviserver/ns_cond.man])
+
+Tests:
+------
+
+ Added new regression tests for:
+  * ns_internalredirect (functional coverage for redirect behavior) (commit b8b9d107)
+  * ns_crypto::scrypt argument correctness and hash output validation (commit eb8f1ac7)
+
+Notes:
+------
+
+  This is a stability and correctness release focusing exclusively on
+  bug fixes and improved regression coverage.
+
+  No configuration changes are required.
 
 
 =======================================
@@ -1837,6 +1998,72 @@ websocket
   - Improved documentation
   - More detailed timeout handling
 
+
+
+=======================================
+NaviServer 4.99.32, released 2025-09-23
+=======================================
+
+ 7 files changed, 80 insertions(+), 17 deletions(-)
+
+Bug Fixes:
+----------
+
+  - Fixed multipart/form-data parsing in 'ns_parseformfile': correct
+    boundary/end calculations and copied byte count to prevent
+    truncated or misaligned part reads under spooling.
+
+  - Adjust OpenACS sample configuration file: set
+    'nslog.checkforproxy' based on '$reverseproxymode' (was
+    '$proxy_mode') to match revised reverse proxy naming. This bug
+    affected mostly users which were using the example configution
+    file without local adaptions.
+
+  - Return correct Tcl error code in TLS context setup:
+    Ns_TLS_CtxServerInit() now returns TCL_ERROR when the certificate
+    parameter is missing (was NS_ERROR), aligning with Tcl
+    conventions.
+
+  - Make driver poll timeout robust: handle "no deadline" (TIME_T_MAX)
+    with a safe default, round up sub-millisecond waits, and assert
+    against negative timeouts to avoid indefinite waits.
+
+
+Documentation Updates:
+----------------------
+
+  - Refresh README build instructions and man pages to reflect actual
+    version numbers
+
+  - Clarify 'ns_return' manpage: document that the headers argument
+    accepts a setid and defaults to 'ns_conn outputheaders' when
+    omitted.
+
+  - Correct 'ns_set' examples to use 'ns_set create' (was 'ns_set new').
+
+  - Revise 'ns_issmallint' description to reflect unsigned 16-bit range
+    semantics instead of digit-count based description.
+
+Tests:
+------
+
+  - Add multipart upload tests validating spooling behavior and file
+    part sizes for small (2 KB) and larger (~16 KB) uploads.
+
+  - Make 'ns_http.test' portable across platforms by introducing
+    '$devnull' and '$contentfile' helpers.
+
+  - Relax 'ns_strcoll' expectations (glob match) to accommodate macOS
+    Sequoia 15.4 collation order changes, while preserving
+    deterministic sorting under specified locales.
+
+Notes:
+------
+
+  This is a bug-fix release for the 4.99 line (no new features) and
+  includes select backports from 5.0 that improve robustness,
+  documentation accuracy, and test portability. For Tcl9 compatibility
+  please use NaviServer 5.*.
 
 
 =======================================
