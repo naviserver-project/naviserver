@@ -150,6 +150,10 @@ foreach {number description login suffix expected} [list \
     test nscp-$number $description -constraints nscpLoaded -setup {
         set sock ""
         nscpDenyUserAuthForTest
+        # The named login is deliberately rejected by the test provider.
+        if {$login ne ""} {
+            set deniedLoginWarningEnabled [ns_logctl severity Warning off]
+        }
         # Prove that the rejecting provider is active before opening nscp.
         set directAuth [ns_auth user $login unused-test-password]
         set sock [nscpOpenTestConnection]
@@ -162,6 +166,10 @@ foreach {number description login suffix expected} [list \
         list $directAuth [nsv_get nscpLoopbackTest calls] \
             [string match *$suffix $response]
     } -cleanup {
+        if {[info exists deniedLoginWarningEnabled]} {
+            ns_logctl severity Warning $deniedLoginWarningEnabled
+            unset deniedLoginWarningEnabled
+        }
         nsv_set nscpLoopbackTest active 0
         if {$sock ne "" && [ns_connchan exists $sock]} {ns_connchan close $sock}
     } -result $expected
