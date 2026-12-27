@@ -115,7 +115,17 @@ extern NS_IMPORT Ns_LogSeverity Ns_LogSqlDebug;
 #endif
 
 typedef Ns_ReturnCode (NsDb_DriverInitProc)(const char *driver, const char *configPath);
+
+/* This data symbol is provided by libnsd. */
+#if defined(_WIN32) && defined(NSD_EXPORTS)
+# ifdef __cplusplus
+extern "C" NS_IMPORT const char *NS_EMPTY_STRING;
+# else
+extern NS_IMPORT const char *NS_EMPTY_STRING;
+# endif
+#else
 NS_EXTERN const char *NS_EMPTY_STRING;
+#endif
 
 
 /*

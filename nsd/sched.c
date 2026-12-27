@@ -330,6 +330,7 @@ Ns_ScheduleProcEx(Ns_SchedProc *proc, void *clientData, unsigned int flags,
         Ns_GetTime(&now);
         ePtr = ns_malloc(sizeof(Event));
         ePtr->flags = flags;
+        ePtr->waslate = NS_FALSE;
         ePtr->nextqueue.sec = 0;
         ePtr->nextqueue.usec = 0;
         ePtr->lastqueue.sec = ePtr->laststart.sec = ePtr->lastend.sec = -1;
