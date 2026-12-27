@@ -766,7 +766,7 @@ NsQueueConn(Sock *sockPtr, const Ns_Time *nowPtr)
         argPtr = poolPtr->tqueue.nextPtr;
         if (argPtr != NULL) {
 
-            assert(Ns_AtomicUint32LoadRelaxed(&argPtr->state)== connThread_idle);
+            assert(Ns_AtomicUint32LoadRelaxed(&argPtr->state) == connThread_idle);
             assert(argPtr->connPtr == NULL);
 
             poolPtr->tqueue.nextPtr = argPtr->nextPtr;
@@ -2447,6 +2447,7 @@ NsConnThread(void *arg)
     ConnPool      *poolPtr;
     NsServer      *servPtr;
     Conn          *connPtr = NULL;
+    Driver        *lastDrvPtr = NULL;
     Ns_Time        wait, *timePtr = &wait;
     uintptr_t      threadId;
     bool           duringShutdown, fromQueue, retiring = NS_FALSE, wakeup;
@@ -2737,90 +2738,96 @@ retry:
         Ns_AtomicUint32StoreRelease(&argPtr->state, connThread_ready);
         Ns_MutexUnlock(tqueueLockPtr);
 
-        /*
-         * Push connection to the free list.
-         */
-        argPtr->connPtr = NULL;
+        lastDrvPtr = connPtr->drvPtr;
 
-        if (connPtr->prevPtr != NULL) {
-            connPtr->prevPtr->nextPtr = connPtr->nextPtr;
-        }
-        if (connPtr->nextPtr != NULL) {
-            connPtr->nextPtr->prevPtr = connPtr->prevPtr;
-        }
-        connPtr->prevPtr = NULL;
+        {
+            int waiting = 0, current = 0, idle = 0, lowwater = 0;
 
-        Ns_MutexLock(wqueueLockPtr);
-        connPtr->nextPtr = poolPtr->wqueue.freePtr;
-        poolPtr->wqueue.freePtr = connPtr;
-        Ns_MutexUnlock(wqueueLockPtr);
+            if (cpt > 0) {
 
-        if (cpt > 0) {
-            int waiting, idle, lowwater;
+                --ncons;
 
-            --ncons;
+                /*
+                 * Get a consistent snapshot of the controlling variables.
+                 */
+                Ns_MutexLock(wqueueLockPtr);
+                Ns_MutexLock(threadsLockPtr);
+                waiting  = (int)Ns_AtomicUint32LoadRelaxed(&poolPtr->wqueue.wait.num);
+                lowwater = poolPtr->wqueue.lowwatermark;
+                idle     = poolPtr->threads.idle;
+                current  = poolPtr->threads.current;
+                Ns_MutexUnlock(threadsLockPtr);
+                Ns_MutexUnlock(wqueueLockPtr);
+
+                if (Ns_LogSeverityEnabled(Debug)) {
+                    Ns_Time now, acceptTime, queueTime, filterTime, netRunTime, runTime, fullTime;
+
+                    Ns_DiffTime(&connPtr->requestQueueTime, &connPtr->acceptTime, &acceptTime);
+                    Ns_DiffTime(&connPtr->requestDequeueTime, &connPtr->requestQueueTime, &queueTime);
+                    Ns_DiffTime(&connPtr->filterDoneTime, &connPtr->requestDequeueTime, &filterTime);
+
+                    Ns_GetTime(&now);
+                    Ns_DiffTime(&now, &connPtr->requestDequeueTime, &runTime);
+                    Ns_DiffTime(&now, &connPtr->filterDoneTime,     &netRunTime);
+                    Ns_DiffTime(&now, &connPtr->requestQueueTime,   &fullTime);
+
+                    Ns_Log(Debug, "[%d] end of job, waiting %d current %d idle %d ncons %d fromQueue %d"
+                           " start " NS_TIME_FMT
+                           " " NS_TIME_FMT
+                           " accept " NS_TIME_FMT
+                           " queue " NS_TIME_FMT
+                           " filter " NS_TIME_FMT
+                           " run " NS_TIME_FMT
+                           " netrun " NS_TIME_FMT
+                           " total " NS_TIME_FMT,
+                           ThreadNr(poolPtr, argPtr),
+                           waiting, current, idle, ncons, fromQueue ? 1 : 0,
+                           (int64_t) connPtr->acceptTime.sec, connPtr->acceptTime.usec,
+                           (int64_t) connPtr->requestQueueTime.sec, connPtr->requestQueueTime.usec,
+                           (int64_t) acceptTime.sec, acceptTime.usec,
+                           (int64_t) queueTime.sec, queueTime.usec,
+                           (int64_t) filterTime.sec, filterTime.usec,
+                           (int64_t) runTime.sec, runTime.usec,
+                           (int64_t) netRunTime.sec, netRunTime.usec,
+                           (int64_t) fullTime.sec, fullTime.usec
+                           );
+                }
+
+            }
 
             /*
-             * Get a consistent snapshot of the controlling variables.
+             * Push connection to the free list.
              */
+            if (connPtr->prevPtr != NULL) {
+                connPtr->prevPtr->nextPtr = connPtr->nextPtr;
+            }
+            if (connPtr->nextPtr != NULL) {
+                connPtr->nextPtr->prevPtr = connPtr->prevPtr;
+            }
+            connPtr->prevPtr = NULL;
+
             Ns_MutexLock(wqueueLockPtr);
-            Ns_MutexLock(threadsLockPtr);
-            waiting  = (int)Ns_AtomicUint32LoadRelaxed(&poolPtr->wqueue.wait.num);
-            lowwater = poolPtr->wqueue.lowwatermark;
-            idle     = poolPtr->threads.idle;
-            current  = poolPtr->threads.current;
-            Ns_MutexUnlock(threadsLockPtr);
+            connPtr->nextPtr = poolPtr->wqueue.freePtr;
+            poolPtr->wqueue.freePtr = connPtr;
             Ns_MutexUnlock(wqueueLockPtr);
 
-            if (Ns_LogSeverityEnabled(Debug)) {
-                Ns_Time now, acceptTime, queueTime, filterTime, netRunTime, runTime, fullTime;
-
-                Ns_DiffTime(&connPtr->requestQueueTime, &connPtr->acceptTime, &acceptTime);
-                Ns_DiffTime(&connPtr->requestDequeueTime, &connPtr->requestQueueTime, &queueTime);
-                Ns_DiffTime(&connPtr->filterDoneTime, &connPtr->requestDequeueTime, &filterTime);
-
-                Ns_GetTime(&now);
-                Ns_DiffTime(&now, &connPtr->requestDequeueTime, &runTime);
-                Ns_DiffTime(&now, &connPtr->filterDoneTime,     &netRunTime);
-                Ns_DiffTime(&now, &connPtr->requestQueueTime,   &fullTime);
-
-                Ns_Log(Debug, "[%d] end of job, waiting %d current %d idle %d ncons %d fromQueue %d"
-                       " start " NS_TIME_FMT
-                       " " NS_TIME_FMT
-                       " accept " NS_TIME_FMT
-                       " queue " NS_TIME_FMT
-                       " filter " NS_TIME_FMT
-                       " run " NS_TIME_FMT
-                       " netrun " NS_TIME_FMT
-                       " total " NS_TIME_FMT,
-                       ThreadNr(poolPtr, argPtr),
-                       waiting, poolPtr->threads.current, idle, ncons, fromQueue ? 1 : 0,
-                       (int64_t) connPtr->acceptTime.sec, connPtr->acceptTime.usec,
-                       (int64_t) connPtr->requestQueueTime.sec, connPtr->requestQueueTime.usec,
-                       (int64_t) acceptTime.sec, acceptTime.usec,
-                       (int64_t) queueTime.sec, queueTime.usec,
-                       (int64_t) filterTime.sec, filterTime.usec,
-                       (int64_t) runTime.sec, runTime.usec,
-                       (int64_t) netRunTime.sec, netRunTime.usec,
-                       (int64_t) fullTime.sec, fullTime.usec
-                       );
-            }
-
-            if (waiting > 0) {
-                /*
-                 * There are waiting requests. Work on those unless we
-                 * are expiring or we are already under the lowwater
-                 * mark of connection threads, or we are the last man
-                 * standing.
-                 */
-                if (ncons > 0 || waiting > lowwater || current <= 1) {
-                    continue;
+            if (cpt > 0) {
+                if (waiting > 0) {
+                    /*
+                     * There are waiting requests. Work on those unless we
+                     * are expiring or we are already under the lowwater
+                     * mark of connection threads, or we are the last man
+                     * standing.
+                     */
+                    if (ncons > 0 || waiting > lowwater || current <= 1) {
+                        continue;
+                    }
                 }
-            }
 
-            if (ncons <= 0) {
-                exitMsg = "exceeded max connections per thread";
-                break;
+                if (ncons <= 0) {
+                    exitMsg = "exceeded max connections per thread";
+                    break;
+                }
             }
         }
     }
