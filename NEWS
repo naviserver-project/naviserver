@@ -160,6 +160,10 @@ Sample Configuration:
 Build and Tests:
 ----------------
 
+ - The full regression suite passed on native Linux ARM64 with Tcl
+   9.0.5 under AddressSanitizer (ASan) and UndefinedBehaviorSanitizer
+   (UBSan).
+
  - Add regression coverage for concurrent request handoff, shutdown
    with idle callbacks, recursive logging and log-filter removal,
    IPv6 Host aliases, and malformed query data.
@@ -285,6 +289,10 @@ Bug Fixes:
 
 Build and Tests:
 ----------------
+
+ - The full regression suite passed on native Linux ARM64 with Tcl
+   9.0.5 under AddressSanitizer (ASan) and UndefinedBehaviorSanitizer
+   (UBSan).
 
  - Add regression coverage for concurrent request handoff, shutdown
    with idle callbacks, recursive logging and log-filter removal,
