@@ -23,6 +23,7 @@ practices, and operational best practices.
     [opt [option "-r [arg path]"]] \
     [opt [option "-b [arg prebindinfo]"]] \
     [opt [option "-B [arg file]"]] \
+    [opt [option "--inetd"]] \
     [opt [option "-s [arg server]"]] \
     [opt [option "-t [arg file]"]] \
     [opt [option "-T"]] \
@@ -47,6 +48,24 @@ Runs NaviServer in the foreground; the server is not forked and logs are output 
 
 [item] [option {-i}]:
 Similar to -f but with stdout directed to the server.log file, suitable for use with systemd.
+
+[item] [option {--inetd}]:
+Adopts one IPv4 or IPv6 TCP listener passed as standard input by a
+service such as NetBSD or OpenBSD [cmd inetd] in [const wait] mode.
+Configure a NaviServer TCP driver with the same local address and port
+as the listener, including the address family. NaviServer stays in
+the foreground and sends its runtime logs to the configured server
+log, as with [option -i]. When NaviServer exits, [cmd inetd] retains
+the listener and can start a new instance when a connection arrives.
+Use [option --inetd] without [option -b] or [option -B]. In
+[const inetd.conf], specify the absolute path to [cmd nsd] as both
+the server program and its first argument. For example, with a
+matching driver on 127.0.0.1 port 8080 and a service account named
+[const nsadmin]:
+
+[example {
+127.0.0.1:8080 stream tcp wait nsadmin /usr/local/ns/bin/nsd /usr/local/ns/bin/nsd --inetd -t /usr/local/ns/conf/nsd.tcl
+}]
 
 [item] [option {-w}]:
 Runs NaviServer in watchdog mode that automatically restarts

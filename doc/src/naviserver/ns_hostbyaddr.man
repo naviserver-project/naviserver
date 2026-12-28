@@ -11,7 +11,7 @@ This command resolves an IP address to its hostname.  If the IP address cannot b
 
 [list_begin definitions]
 
-[call [cmd ns_hostbyaddr] [opt [option "-timeout time"]] [opt --] [arg address]]
+[call [cmd ns_hostbyaddr] [opt [option "-timeout /time/"]] [opt --] [arg address]]
 
 [para]
 [arg address]

@@ -20,7 +20,7 @@ temporary failure (including a DNS cache wait timeout), or
 
 [call [cmd ns_addrbyhost] \
 	[opt [option -all]] \
-	[opt [option "-timeout time"]] \
+	[opt [option "-timeout /time/"]] \
 	[opt --] \
 	[arg hostname]]
 

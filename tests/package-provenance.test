@@ -1,8 +1,12 @@
+# -*- Tcl -*-
 # Package provenance requires a server interpreter initialized by nsd/init.tcl.
+
 package require tcltest 2.2
 namespace import -force ::tcltest::*
+
 testConstraint package_provenance [expr {[info commands ns_package_provenance] ne {}}]
 set ppDirectory [makeDirectory package-provenance]
+
 proc ppFile {name body} {
     set path [file join $::ppDirectory $name]
     set f [open $path w]
@@ -19,6 +23,11 @@ package provide PPParent 1.0
 package provide PPAlias 1.0}]
 package ifneeded PPChild 1.0 [list source $ppChild]
 package ifneeded PPParent 1.0 [list source $ppParent]
+
+test package_provenance {syntax: ns_asynclogfile} -body {
+    ns_package_provenance x
+} -returnCodes error -result {wrong # args: should be "ns_package_provenance get /package/ ?/version/?"}
+
 
 test provenance-nested {provider, requesting package, first caller and aliases} -constraints package_provenance -body {
     package require PPParent

@@ -31,7 +31,7 @@ test ns_server-1.1 {basic syntax: wrong argument} -body {
 test ns_server-1.2.1 {syntax: ns_server active} -body {
     ns_server active "" -
 } -returnCodes error -result {wrong # args: should be "ns_server active ?-checkforproxy? ?-logidentifier? ?-timings?"}
-# leading parameters not handled: {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? active ?-checkforproxy?"}
+# leading parameters not handled: {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? active ?-checkforproxy? ?-logidentifier? ?-timings?"}
 
 test ns_server-1.2.2 {syntax: ns_server all} -body {
     ns_server all "" -
@@ -150,6 +150,7 @@ test ns_server-1.2.24 {syntax: ns_server vhostenabled} -body {
 test ns_server-1.2.25 {syntax: ns_server waiting} -body {
     ns_server waiting - x
 } -returnCodes error -result {wrong # args: should be "ns_server waiting ?-resetpeak?"}
+# leading parameters not handled: {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? waiting ?-resetpeak?"}
 
 test ns_server-1.2.26 {syntax: ns_server authprocs} -body {
     ns_server authprocs "" -
@@ -180,7 +181,7 @@ test ns_server-1.3.1 {plain call, option but no argument} -body {
     ns_server -pool {}
 } -returnCodes error \
     -result [expr {[testConstraint with_deprecated]
-                   ? {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|keepalive|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolfullevent|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
+                   ? {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? acitve|all|authprocs|charset|connectionratelimit|connections|filters|hosts|keepalive|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolfullevent|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
                    : {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? ?--? active|all|authprocs|charset|connectionratelimit|connections|filters|hosts|logdir|map|mapped|maxthreads|minthreads|modules|pagedir|poolfullevent|poolratelimit|pools|queued|realm|requestprocs|serverdir|stats|tcllib|threads|traces|unmap|url2file|vhostenabled|waiting ?/arg .../?"}
                }]
 
@@ -236,7 +237,7 @@ test ns_server-poolfullevent-empty {an empty mailbox is a successful read} -body
 test ns_server-2.0.1 {provide invalid "ns_server active" argument} -body {
     ns_server active -dummy
 }  -returnCodes error -result {wrong # args: should be "ns_server active ?-checkforproxy? ?-logidentifier? ?-timings?"}
-# leading parameters not handled: {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? active ?-checkforproxy?"}
+# leading parameters not handled: {wrong # args: should be "ns_server ?-server /server/? ?-pool /value/? active ?-checkforproxy? ?-logidentifier? ?-timings?"}
 
 test ns_server-2.0.3 {get values from an active connection} -setup {
     ns_register_proc GET /run {
