@@ -2177,7 +2177,7 @@ NsTclServerObjCmd(ClientData clientData, Tcl_Interp *interp, TCL_SIZE_T objc, Tc
          */
 
     case SWaitingIdx: {
-        bool resetPeak = NS_FALSE;
+        int resetPeak = NS_FALSE;
         Ns_ObjvSpec waitingOpts[] = {
             {"-resetpeak", Ns_ObjvBool, &resetPeak, INT2PTR(NS_TRUE)},
             {NULL, NULL, NULL, NULL}
