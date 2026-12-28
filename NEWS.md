@@ -1,4 +1,735 @@
 **********************************************************************
+# NaviServer 5.1.3, unreleased
+**********************************************************************
+
+ Changes relative to NaviServer 5.1.2:\
+ 68 files changed, 5217 insertions(+), 940 deletions(-)
+
+Security Fixes:
+---------------
+
+ - HTTP forward proxy: Require an explicit allowhttpproxy policy when
+   enablehttpproxy is enabled. Each rule pairs a direct client IP
+   address or CIDR network with an allowed HTTP or HTTPS origin.
+   GET and POST forwarding returns HTTP 403 for unauthorized requests
+   or when the policy is missing, empty, or invalid. CONNECT retains
+   its existing behavior. (commit da4d4c13d)
+
+ - TLS listeners: Limit server-side TLS handshakes to 60 seconds so
+   clients that do not complete a handshake cannot hold a connection
+   thread indefinitely. Clean up failed and timed-out handshakes.
+   (commit 9b6970a12)
+
+
+Bug Fixes:
+----------
+
+ - Connection pools: Synchronize request handoff with worker idle
+   transitions so queued requests are not left waiting while a worker
+   becomes idle. (commit 36505325a)
+
+ - Shutdown: Avoid a lock inversion when waking idle connection
+   threads whose idle callbacks access the connection pool. This
+   prevents a shutdown deadlock. (commit ca4470c0d)
+
+ - ns_http: Skip TLS shutdown when cancelling an HTTPS request and
+   close the connection directly. Release reused connections once and
+   keep cancelled connections out of the keep-alive pool.
+   (commit 0b2fcfe58)
+
+ - Logging: Prevent recursive Tcl log callbacks from exhausting the
+   stack, including during interpreter initialization on Tcl 8.5.
+   (commit 427260272)
+
+ - Log filters: Coordinate concurrent removal with active callbacks,
+   defer reclamation until filters are no longer in use, and run
+   cleanup callbacks outside the registry mutex. Support removal from
+   callbacks without deadlocking. (commit 4a355ec12)
+
+ - Interpreter updates: Reserve update slots under the update mutex
+   so concurrent workers respect the configured update limit.
+   (commit 9172614f2)
+
+ - Virtual hosts: Preserve brackets around IPv6 addresses when
+   registering default-port Host aliases. (commit 3b7e23628)
+
+ - Query parsing: Preserve decoding failures in parameter names and
+   values even when later fields decode successfully. This allows
+   fallback decoding or error reporting instead of silently accepting
+   a partially decoded query. Guard the ADP debugger against a failed
+   query parse. (commit d49e4f855)
+
+ - Tcl 9 interpreter blueprints: Record shared-library filenames so
+   extensions can be reloaded after the last interpreter using them
+   is deleted. Preserve load options and static-package handling, and
+   load extensions into the interpreter being initialized rather than
+   the original target interpreter. This prevents a failed load from
+   interrupting blueprint replay and leaving worker interpreters
+   without their procedures. (commit ab2d7348c; issue #53)
+   Many thanks to John Buckman for the report.
+
+ - C API: Remove the incorrect pure attribute from the declaration
+   of Ns_LogSeveritySetEnabled, which changes logging state.
+   (commit fd2404db8)
+
+ - HTTP keep-alive and pipelining: Check for buffered requests in the
+   driver after it regains socket ownership. This prevents a worker
+   from reading recycled request state and lets pipelined requests
+   continue promptly after a writer response. (commit 899d86a9a)
+
+ - Connection pools: Coordinate request admission, worker creation and
+   retirement, and shutdown. Drain admitted requests, avoid lost
+   wakeups, and retry queued driver and spooler requests when capacity
+   becomes available. (commits 3aca0ec17, 6a334ba84, df73b0d53)
+
+ - Driver, writer, and spooler: Synchronize writer submission and
+   shutdown, fix socket admission counts, and make request and queue
+   counters safe to read and update concurrently.
+   (commits ff546ea75, 19334b234, 872ef9251, 6ee6f18c9, 84c6c8151)
+
+ - Asynchronous logging: Reclaim the writer thread's resources when
+   it exits, fix detached-thread startup on Windows, and synchronize
+   queued and active write statistics with shutdown.
+   (commits 2cfe4bc28, 2cd5458b2)
+
+ - Access logs: Find the access-log trace even when other native
+   traces run first. This restores missing entries on the fallback
+   logging path. (commits 28c108b01, 2d649bbe4)
+
+ - TLS logging: Report socket read failures once. The TLS diagnostic
+   retains peer and SNI context. (commit 4ee1dc306)
+
+ - ns_http: Synchronize client request flags so waiting for a queued
+   request preserves its decompression settings and honors -raw.
+   Protect the procedure registry during concurrent registration
+   and lookup. (commits b4b3fc4b8, d460958f8)
+
+ - Thread-safe diagnostics: Fix races in log severity state and
+   counts, live Tcl set counts, NSV lookup counts, read/write lock
+   counters, and Tcl thread naming.
+   (commits 97e6cabf5, 05302f766, a2cffcb7b, aa10457ed, 94e9072cb)
+
+ - Mutex statistics: Synchronize tracing, acquisition and contention
+   counts, and timing samples. Exclude condition waits from mutex hold
+   time and report deferred hold diagnostics after unlocking.
+   (commits 28631c7f3, fcc60d85f, 3531bff68)
+
+ - ns_ip: Correct IPv6 address validation with "ns_ip valid -type ipv6".
+   This also allows IPv6 entries in forward-proxy policies to be
+   validated correctly. (commit 907e0cafd)
+
+
+HTTP/3 and QUIC:
+----------------
+
+ - Honor the driver stop flag so idle HTTP/3 drivers can shut down
+   promptly. Send GOAWAY, reject new requests, and bound draining of
+   dispatched responses and queued writes by the shutdown deadline.
+   Preserve resources still referenced by unfinished deliveries.
+   (commit e36a73c66; issue #52)
+
+ - Reserve part of the shutdown budget for connection close and poll
+   in short slices so an idle wait cannot consume the close budget.
+   (commit 2c45e4230)
+
+ - Skip stream flushing when rejecting an incomplete upload if the
+   connection has not dispatched a request or queued a response.
+   This avoids waiting for a paused client during shutdown.
+   (commit 12be0971a)
+
+ - Reschedule HTTP/3 writes when response data remains queued so
+   large downloads do not stall, including when writer threads are
+   disabled. (commit f9e268653; issue #54)
+
+ - Report H3_MESSAGE_ERROR for malformed HTTP/3 requests. Older
+   nghttp3 versions reset the affected stream via a callback. When
+   newer versions return a fatal parser error, close the connection
+   with the HTTP/3 error code. (commit ff89ba4a9)
+
+
+Sample Configuration:
+---------------------
+
+ - The NaviServer and OpenACS samples document why the outbound HTTPS
+   validation exception stays enabled during upgrades from 4.99.
+   This lets ns_http data collection continue while administrators
+   review logged validation errors and replace the catch-all with
+   scoped exceptions or remove it. (commits d125edf2a, 0e49b9b15)
+
+
+Build and Tests:
+----------------
+
+ - Add regression coverage for concurrent request handoff, shutdown
+   with idle callbacks, recursive logging and log-filter removal,
+   IPv6 Host aliases, and malformed query data.
+
+ - Adapt HTTPS cancellation coverage to the 5.1 client API and wait
+   for server handlers to finish during test cleanup so later
+   active-connection tests are not affected.
+   (commits ca208bdb5, e5f75f55e)
+
+ - Test shared-library replay after unloading, including load options.
+   Match fixture copies by filename so libraries with the same package
+   prefix do not interfere with each other. (commit cfdc9fd1e)
+
+ - Match numeric connection-channel handles instead of assuming fixed
+   IDs. Earlier tests may allocate and close channels before the
+   ns_connchan detach tests run. (commit 8f236d9e4)
+
+ - Move atomic helpers into libnsthread and add native regression
+   checks for native and mutex-backed atomics, read/write lock
+   counters, and mutex timing and diagnostics. (commit bb9779345)
+
+ - Test forward-proxy policy validation, access-log fallback with
+   multiple native traces, and HTTP pipelining after a writer response.
+
+
+**********************************************************************
+# NaviServer 5.0.8, unreleased
+**********************************************************************
+
+ Changes relative to NaviServer 5.0.7:\
+ 39 files changed, 1705 insertions(+), 235 deletions(-)
+
+Security Fixes:
+---------------
+
+ - HTTP forward proxy: Require an explicit allowhttpproxy policy when
+   enablehttpproxy is enabled. Each rule pairs a direct client IP
+   address or CIDR network with an allowed HTTP or HTTPS origin.
+   GET and POST forwarding returns HTTP 403 for unauthorized requests
+   or when the policy is missing, empty, or invalid. CONNECT retains
+   its existing behavior. (commit bc71aa756)
+
+ - TLS listeners: Limit server-side TLS handshakes to 60 seconds so
+   clients that do not complete a handshake cannot hold a connection
+   thread indefinitely. Clean up failed and timed-out handshakes.
+   (commit a06096bb8)
+
+
+Bug Fixes:
+----------
+
+ - Connection pools: Synchronize request handoff with worker idle
+   transitions so queued requests are not left waiting while a worker
+   becomes idle. (commit 583506c31)
+
+ - Shutdown: Avoid a lock inversion when waking idle connection
+   threads whose idle callbacks access the connection pool. This
+   prevents a shutdown deadlock. (commit 66318f668)
+
+ - ns_http: Skip TLS shutdown when cancelling an HTTPS request and
+   close the connection directly. Release reused connections once and
+   keep cancelled connections out of the keep-alive pool.
+   (commit 4d6163eb6)
+
+ - Logging: Prevent recursive Tcl log callbacks from exhausting the
+   stack, including during interpreter initialization on Tcl 8.5.
+   (commit 5dbec06f6)
+
+ - Log filters: Coordinate concurrent removal with active callbacks,
+   defer reclamation until filters are no longer in use, and run
+   cleanup callbacks outside the registry mutex. Support removal from
+   callbacks without deadlocking. (commit 81fea6fee)
+
+ - Interpreter updates: Reserve update slots under the update mutex
+   so concurrent workers respect the configured update limit.
+   (commit a10134acb)
+
+ - Virtual hosts: Preserve brackets around IPv6 addresses when
+   registering default-port Host aliases. (commit 115631b2f)
+
+ - Query parsing: Preserve decoding failures in parameter names and
+   values even when later fields decode successfully. This allows
+   fallback decoding or error reporting instead of silently accepting
+   a partially decoded query. Guard the ADP debugger against a failed
+   query parse. (commit 6b97ebe0a)
+
+ - Tcl 9 interpreter blueprints: Record shared-library filenames so
+   extensions can be reloaded after the last interpreter using them
+   is deleted. Preserve load options and static-package handling, and
+   load extensions into the interpreter being initialized rather than
+   the original target interpreter. This prevents a failed load from
+   interrupting blueprint replay and leaving worker interpreters
+   without their procedures. (commit 8fd84b112; issue #53)
+   Many thanks to John Buckman for the report.
+
+ - C API: Remove the incorrect pure attribute from the declaration
+   of Ns_LogSeveritySetEnabled, which changes logging state.
+   (commit b92a6a0b4)
+
+ - String parsing: Correct pointer qualifiers for mutable buffers
+   and read-only search results. Parse header keys, time prefixes,
+   and CGI mapping prefixes from copies instead of modifying const
+   inputs. This resolves qualifier-discard warnings with newer
+   string-search declarations. (commit 8189606d1)
+
+ - HTTP keep-alive and pipelining: Check for buffered requests in the
+   driver after it regains socket ownership. This prevents a worker
+   from reading recycled request state and lets pipelined requests
+   continue promptly after a writer response. (commit f0db3d651)
+
+ - Access logs: Find the access-log trace even when other native
+   traces run first. This restores missing entries on the fallback
+   logging path. (commits 2d119468c, dd44a95aa)
+
+ - TLS logging: Report socket read failures once rather than logging
+   the same error in both the TLS receive path and the driver.
+   (commit a64d29f6a)
+
+ - ns_ip: Correct IPv6 address validation with "ns_ip valid -type ipv6".
+   This also allows IPv6 entries in forward-proxy policies to be
+   validated correctly. (commit 7e2bc9eae)
+
+
+Build and Tests:
+----------------
+
+ - Add regression coverage for concurrent request handoff, shutdown
+   with idle callbacks, recursive logging and log-filter removal,
+   IPv6 Host aliases, and malformed query data.
+
+ - Adapt HTTPS cancellation coverage to the 5.0 client API and wait
+   for server handlers to finish during test cleanup so later
+   active-connection tests are not affected.
+   (commits 34a295583, b4444f7ba)
+
+ - Test shared-library replay after unloading, including load options.
+   Match fixture copies by filename so libraries with the same package
+   prefix do not interfere with each other. (commit 5963f4e7e)
+
+ - Match numeric connection-channel handles instead of assuming fixed
+   IDs. Earlier tests may allocate and close channels before the
+   ns_connchan detach tests run. (commit 32add1556)
+
+ - Test forward-proxy policy validation, access-log fallback with
+   multiple native traces, and HTTP pipelining after a writer response.
+
+
+**********************************************************************
+# NaviServer 4.99.36, released 2026-12-23
+**********************************************************************
+
+ Changes relative to NaviServer 4.99.35:\
+ 36 files changed, 1315 insertions(+), 244 deletions(-)
+
+Security Fixes:
+---------------
+
+ - TLS listeners: Limit server-side TLS handshakes to 60 seconds so
+   clients that do not complete a handshake cannot hold a connection
+   thread indefinitely. Clean up failed and timed-out handshakes.
+   (commit 866cdf933)
+
+
+Bug Fixes:
+----------
+
+ - Connection pools: Synchronize request handoff with worker idle
+   transitions so queued requests are not left waiting while a worker
+   becomes idle. (commit dda4970ef)
+
+ - Shutdown: Avoid a lock inversion when waking idle connection
+   threads whose idle callbacks access the connection pool. This
+   prevents a shutdown deadlock. (commit fce369576)
+
+ - ns_http: Skip TLS shutdown when cancelling an HTTPS request and
+   close the connection directly. This avoids waiting for the peer
+   during cancellation. Adapt the fix to the 4.99 HTTP client, which
+   has no persistent connection pool. (commit b6d380f33)
+
+ - Logging: Prevent recursive Tcl log callbacks from exhausting the
+   stack, including during interpreter initialization on Tcl 8.5.
+   (commit d1223ead1)
+
+ - Log filters: Coordinate concurrent removal with active callbacks,
+   defer reclamation until filters are no longer in use, and run
+   cleanup callbacks outside the registry mutex. Support removal from
+   callbacks without deadlocking. (commit 206406092)
+
+ - Interpreter updates: Reserve update slots under the update mutex
+   so concurrent workers respect the configured update limit.
+   (commit 2a337f207)
+
+ - Virtual hosts: Preserve brackets around IPv6 addresses when
+   registering default-port Host aliases. (commit 822244a88)
+
+ - Query parsing: Preserve decoding failures in parameter names and
+   values even when later fields decode successfully. This allows
+   fallback decoding or error reporting instead of silently accepting
+   a partially decoded query. Guard the ADP debugger against a failed
+   query parse. (commit 55487b3ea)
+
+ - ns_fseekchars: Find matches across read boundaries and return
+   consistent byte offsets despite Tcl channel buffering, encoding,
+   newline translation, and EOF characters. Preserve channel options
+   and use the Tcl channel interface for raw reads.
+   (commit 5e378a4ec)
+
+ - C API: Remove the incorrect pure attribute from the declaration
+   of Ns_LogSeveritySetEnabled, which changes logging state.
+   (commit dc08deefb)
+
+ - String parsing: Correct pointer qualifiers for mutable buffers
+   and read-only search results. Parse header keys and time prefixes
+   from copies instead of modifying const inputs. This resolves
+   qualifier-discard warnings with newer string-search declarations.
+   (commit 68bcb78f1)
+
+
+Build and Tests:
+----------------
+
+ - Add regression coverage for concurrent request handoff, shutdown
+   with idle callbacks, recursive logging and log-filter removal,
+   IPv6 Host aliases, malformed query data, and ns_fseekchars.
+
+ - Adapt the HTTPS cancellation regression to the 4.99 client API
+   and wait for its server handler to finish during test cleanup so
+   later active-connection tests are not affected.
+   (commits 5aca8d8ce, ecf7492ff)
+
+
+**********************************************************************
+# NaviServer 5.1.2, released 2026-11-16
+**********************************************************************
+
+ Changes relative to NaviServer 5.1.1:\
+ 58 files changed, 3950 insertions(+), 871 deletions(-)
+
+Security Fixes:
+---------------
+
+ - Outbound TLS: When certificate verification is enabled, ns_http
+   and ns_connchan now check that the certificate matches the
+   expected DNS name or IP address as well as validating its chain.
+   ns_http also keeps connections with different TLS identities or
+   verification settings separate when reusing connections. The fix
+   covers direct connections, HTTPS proxy tunnels, and Unix-domain
+   transports. (commits 05dfcf98c, 8e8376e3d)
+   Many thanks to Dave Hwang for reporting the issue and testing
+   the fix.
+
+   See security advisory GHSA-wjxw-c57g-rmpq.
+   https://github.com/naviserver-project/naviserver/security/advisories/GHSA-wjxw-c57g-rmpq
+
+ - Unsupported proxy requests receive a plain HTTP 404 and the
+   connection is closed. This keeps proxy requests out of application
+   error handlers that expect normal authorization processing.
+
+ - Escape ASCII control characters in access logs to preserve log
+   record boundaries.
+
+ - ns_writer validates file ranges on the opened descriptor, so
+   submitfile and submitfiles check the same file they send.
+   (commit 80a2455eb)
+
+ - Unix-domain sockets with an explicit mode are staged privately.
+   NaviServer sets the permissions before publishing the socket and
+   checks ownership and permissions on the directory path.
+   (commit 99ac846f3)
+
+
+Bug Fixes:
+----------
+
+ - Coordinate listener callback cancellation and socket closure so
+   the port can be reused immediately. Keep the listener active when
+   an individual accepted connection is rejected.
+
+ - Synchronize asynchronous log writes with shutdown and publish the
+   writer only after initialization. Late writes use the synchronous
+   fallback after the queue stops.
+
+ - Make command-mode shutdown orderly while preserving script exit
+   status and restart requests.
+
+ - Track Tcl channel closure in ns_chan, reject duplicate pooled
+   names, and clean up failed transfers. Many thanks to Serhii
+   Shunko (ccsimplyspolit) for the report.
+
+ - Handle multiline nscp commands across socket reads, including
+   split CRLF sequences, and handle IPv6 peer addresses correctly.
+
+ - Run database-pool maintenance on scheduler workers. Stop cache
+   processing when a wait for another computation fails, avoiding
+   orphaned entries.
+
+ - Return HTTP 502 when the reverse proxy cannot queue an upstream
+   request. Stop retrying when DNS returns only one address and the
+   connection attempt fails. Many thanks to Dave Hwang for
+   reporting the reverse proxy issue.
+
+ - Make ns_fseekchars use raw channel I/O and byte offsets. Validate
+   ns_mkdtemp templates and report directory creation failures.
+   Many thanks to Serhii Shunko (ccsimplyspolit) for reporting
+   the ns_mkdtemp issue.
+
+ - Run janitor callbacks on scheduler workers and preserve thread
+   names for writer and spooler queues.
+
+
+HTTP/3 and QUIC:
+----------------
+
+ - Correct HTTP/3 streaming response framing. (commit 1a1107af7)
+
+ - Combine repeated HTTP/3 Cookie headers correctly.
+   (commit d02c57a1c)
+   Many thanks to John Buckman for reporting the Cookie handling issue.
+
+ - Report HTTP/3.0 in request metadata, access logs, and CGI
+   SERVER_PROTOCOL. (commit b71609d03)
+   Many thanks to John Buckman for reporting the logging issue.
+
+ - Bound HTTP/3 response send queues even when writer threads are
+   disabled. Blocking senders wait for queue space, limiting memory
+   growth while a receiver reads slowly. (commit 2cbffe6f5)
+   Many thanks to John Buckman for reporting the temporary memory growth.
+
+ - Yield the HTTP/3 write loop when the transport cannot accept more
+   data, avoiding a busy loop. (commit 98e407114)
+
+ - Make the UDP send buffer configurable. Improve stream setup
+   diagnostics and reduce log noise from routine reset and cleanup
+   events.
+
+
+Documentation:
+--------------
+
+ - Clarify the return value of ns_conn urlencoding. Many thanks
+   to Oleg (ooa64) for reporting the documentation mismatch.
+
+
+nsstats (separate module):
+--------------------------
+
+ - The updated nsstats 1.15 module searches multiple log files and
+   labels matches by source file. This release fixes ns_fseekchars
+   to use byte offsets, which nsstats uses to locate log matches.
+   All visible menu entries, including Utilization, and the 47
+   log-search tests passed. Retained storage stalls and Tcl package
+   provenance require newer core support.
+
+
+Build and Tests:
+----------------
+
+ - Build the documentation with the configured Tcl interpreter and
+   version-specific assets.
+
+ - Make the ADP timeout tests use a delayed loopback endpoint. Update
+   file and nscp tests for Tcl 9 and adapt TLS tests to the available
+   Tcl and OpenSSL versions.
+
+
+**********************************************************************
+# NaviServer 5.0.7, released 2026-11-16
+**********************************************************************
+
+ Changes relative to NaviServer 5.0.6:\
+ 50 files changed, 3316 insertions(+), 651 deletions(-)
+
+Security Fixes:
+---------------
+
+ - Outbound TLS: When certificate verification is enabled, ns_http
+   and ns_connchan now check that the certificate matches the
+   expected DNS name or IP address as well as validating its chain.
+   ns_http also keeps connections with different TLS identities or
+   verification settings separate when reusing connections. The fix
+   covers direct connections, HTTPS proxy tunnels, and Unix-domain
+   transports. (commits 38771ea0a, 75a3b1d37)
+   Many thanks to Dave Hwang for reporting the issue and testing
+   the fix.
+
+   See security advisory GHSA-wjxw-c57g-rmpq.
+   https://github.com/naviserver-project/naviserver/security/advisories/GHSA-wjxw-c57g-rmpq
+
+ - Unsupported proxy requests receive a plain HTTP 404 and the
+   connection is closed. This keeps proxy requests out of application
+   error handlers that expect normal authorization processing.
+
+ - Escape ASCII control characters in access logs to preserve log
+   record boundaries.
+
+ - ns_writer validates file ranges on the opened descriptor, so
+   submitfile and submitfiles check the same file they send.
+   (commit 1e457faeb)
+
+ - Unix-domain sockets with an explicit mode are staged privately.
+   NaviServer sets the permissions before publishing the socket and
+   checks ownership and permissions on the directory path.
+   (commit 904a9462b)
+
+
+Bug Fixes:
+----------
+
+ - Coordinate listener callback cancellation and socket closure so
+   the port can be reused immediately. Keep the listener active when
+   an individual accepted connection is rejected.
+
+ - Synchronize asynchronous log writes with shutdown and publish the
+   writer only after initialization. Late writes use the synchronous
+   fallback after the queue stops.
+
+ - Make command-mode shutdown orderly while preserving script exit
+   status and restart requests.
+
+ - Track Tcl channel closure in ns_chan, reject duplicate pooled
+   names, and clean up failed transfers. Many thanks to Serhii
+   Shunko (ccsimplyspolit) for the report.
+
+ - Handle multiline nscp commands across socket reads, including
+   split CRLF sequences, and handle IPv6 peer addresses correctly.
+
+ - Run database-pool maintenance on scheduler workers. Stop cache
+   processing when a wait for another computation fails, avoiding
+   orphaned entries.
+
+ - Return HTTP 502 when the reverse proxy cannot queue an upstream
+   request. Stop retrying when DNS returns only one address and the
+   connection attempt fails. Many thanks to Dave Hwang for
+   reporting the reverse proxy issue.
+
+ - Make ns_fseekchars use raw channel I/O and byte offsets. Validate
+   ns_mkdtemp templates and report directory creation failures.
+   Many thanks to Serhii Shunko (ccsimplyspolit) for reporting
+   the ns_mkdtemp issue.
+
+
+Documentation:
+--------------
+
+ - Clarify the return value of ns_conn urlencoding. Many thanks
+   to Oleg (ooa64) for reporting the documentation mismatch.
+
+
+nsstats (separate module):
+--------------------------
+
+ - The updated nsstats 1.15 module searches multiple log files and
+   labels matches by source file. This release fixes ns_fseekchars
+   to use byte offsets, which nsstats uses to locate log matches.
+   All visible menu entries and the 47 log-search tests passed.
+   Utilization remains hidden on 5.0.
+
+
+Build and Tests:
+----------------
+
+ - Build the documentation with the configured Tcl interpreter and
+   version-specific assets.
+
+ - Make the ADP timeout tests use a delayed loopback endpoint. Update
+   file and nscp tests for Tcl 9 and adapt TLS tests to the available
+   Tcl and OpenSSL versions.
+
+
+**********************************************************************
+# NaviServer 4.99.35, released 2026-11-16
+**********************************************************************
+
+ Changes relative to NaviServer 4.99.34:\
+ 38 files changed, 2101 insertions(+), 495 deletions(-)
+
+Security Fixes:
+---------------
+
+ - ns_http: When certificate verification is enabled with
+   -verify true, check the certificate against the expected hostname
+   or IP address as well as validating its chain. Reject the connection
+   if the TLS library cannot perform the identity check. On 4.99,
+   enable -verify true for HTTPS requests to authenticate the server.
+   With verification disabled (the default), ns_http checks neither
+   the certificate chain nor the hostname or IP address. ns_connchan
+   retains its legacy unsafe TLS behavior.  (commits c9d36b242, a64524614)
+
+   Many thanks to Dave Hwang for reporting the issue and testing
+   the fix.
+
+   See security advisory GHSA-wjxw-c57g-rmpq.
+   https://github.com/naviserver-project/naviserver/security/advisories/GHSA-wjxw-c57g-rmpq
+
+ - Proxy requests: Return a plain HTTP 404 for unsupported proxy
+   requests and close the connection. This keeps rejected requests
+   from reaching application-specific error handlers outside the
+   normal authorization processing. (commits 7b5fe3be8, c215fffa1)
+
+ - Access logs: Escape ASCII control characters in logged request
+   data so they cannot alter the structure of log records.
+   (commit 4c158d0b8)
+
+ - ns_writer: Validate file ranges against the opened file descriptor
+   so submitfile and submitfiles check the same file they send.
+   (commit 2725aae6b)
+
+ - Unix-domain sockets: Apply an explicitly requested mode in a
+   private staging directory before publishing the socket at its
+   configured path. Staging requires trusted directory ancestors.
+   (commit 06a15f453)
+
+
+Bug Fixes:
+----------
+
+ - ns_chan: Track ordinary Tcl channel closure and reject duplicate
+   pooled names. This prevents stale channel access and leaks during
+   channel transfer and interpreter cleanup.
+   (commits 1bae41119, 910ab8abc)
+   Many thanks to Serhii Shunko (ccsimplyspolit) for the report.
+
+ - Socket listeners: Coordinate callback cancellation, socket closure,
+   and port registration cleanup. A closed listener releases its port
+   for immediate reuse, and a rejected connection leaves the listener
+   available for subsequent connections.
+   (commits e42969b14, 41f6494c6, e8a8a65ee)
+
+ - Asynchronous logging: Publish the initialized writer safely and
+   synchronize writes with shutdown. Late writes can fall back to
+   synchronous logging. (commits 73cce876d, ecca27011)
+
+ - Command mode: Shut down worker threads before Tcl finalization,
+   preserving script exit status and restart requests.
+   (commit 4b51f25c0)
+
+ - nscp: Handle multiline Tcl input across socket reads, including
+   split CRLF sequences, and handle IPv6 peer addresses correctly.
+   (commits 4ca9d1b36, 4851da281, 013a57611)
+
+ - Database pools: Run periodic maintenance on scheduler workers so
+   it cannot hold up the scheduler thread. (commit 832c98864)
+
+ - Cache: Stop processing when a wait for another computation fails,
+   avoiding orphaned cache entries. (commit 532e94298)
+
+
+nsstats (separate module):
+--------------------------
+
+ - The updated nsstats 1.15 module renders the Open Files and
+   Allocator Memory pages on 4.99. Open Files omits the unavailable
+   HTTP client keep-alive slots, and Allocator Memory displays N/A
+   when overhead cannot be calculated. Proxy Workers explains when
+   worker details are unavailable. Utilization remains hidden.
+   All visible menu entries and the 47 log-search tests passed.
+
+
+Build and Tests:
+----------------
+
+ - Build the documentation with the configured Tcl interpreter and
+   version-specific documentation assets. (commit d6b78dd96)
+
+ - Use a delayed loopback endpoint for ADP HTTP timeout tests so the
+   tests exercise the timeout path without an external connection.
+   (commit 5e24ebd96)
+
+
+**********************************************************************
 # NaviServer 5.1.1, released 2026-09-11
 **********************************************************************
 
