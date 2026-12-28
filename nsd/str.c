@@ -758,10 +758,11 @@ bool Ns_Valid_UTF8(const unsigned char *bytes, size_t nrBytes, Tcl_DString *dsPt
          * In most cases, the strings are longer. Reduce the number of
          * loops by processing eight characters at a time.
          */
-        if (likely(idx + 8 < nrBytes)) {
-            const uint64_t *p = (const uint64_t*)&bytes[idx];
+        if (likely(nrBytes - idx >= 8)) {
+            uint64_t w;
+            memcpy(&w, bytes + idx, sizeof w);
 
-            if ((*p & 0x8080808080808080u) == 0u) {
+            if ((w & 0x8080808080808080u) == 0u) {
                 idx += 8;
                 continue;
             }
@@ -846,7 +847,9 @@ bool Ns_Valid_UTF8(const unsigned char *bytes, size_t nrBytes, Tcl_DString *dsPt
             byte2 = bytes[idx++];
             /* byte2 must be continuation, plus range constraints for planes 1..16 */
             if ((byte2 & 0xC0u) != 0x80u
-                || (((unsigned)(byte1 << 28) + (byte2 - 0x90u)) >> 30) != 0) {
+                || byte1 > 0xF4u
+                || (byte1 == 0xF0u && byte2 < 0x90u)
+                || (byte1 == 0xF4u && byte2 > 0x8Fu)) {
                 Ns_Log(Debug, "UTF8 decode '%s': 4-byte 2nd byte must be continuation byte + range", bytes);
                 InvalidUtf8ErrorMessage(dsPtr, bytes, nrBytes, startIndex, 4, NS_FALSE);
                 return NS_FALSE;
@@ -898,7 +901,9 @@ bool Ns_Is7bit(const char *bytes, size_t nrBytes)
      * as well on other places, this should be ok.
      */
     for (; current < end - 32; current += 32) {
-        const uint64_t* p = (const uint64_t*)current;
+        uint64_t p[4];
+
+        memcpy(p, current, sizeof(p));
         mask1 |= p[0];
         mask2 |= p[1];
         mask3 |= p[2];
@@ -906,8 +911,9 @@ bool Ns_Is7bit(const char *bytes, size_t nrBytes)
     }
 
     for (; current < end - 8; current += 8) {
-        const uint64_t* p = (const uint64_t*)current;
-        mask1 |= p[0];
+        uint64_t p;
+        memcpy(&p, current, sizeof(p));
+        mask1 |= p;
     }
 
     for (; current < end; current++) {
