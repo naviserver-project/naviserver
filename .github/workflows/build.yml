@@ -206,7 +206,7 @@ jobs:
       #    EOF
           
       - name: Regression test
-        if: matrix.tcltag != '9.0.5'
+        #if: matrix.tcltag != '9.0.5'
         run: |
           make test
 
