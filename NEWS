@@ -1,9 +1,9 @@
 =======================================
-NaviServer 5.0.8, unreleased
+NaviServer 5.0.8, released 2026-12-28
 =======================================
 
  Changes relative to NaviServer 5.0.7:
- 39 files changed, 1705 insertions(+), 235 deletions(-)
+ 47 files changed, 1779 insertions(+), 275 deletions(-)
 
 Security Fixes:
 ---------------
