@@ -68,6 +68,9 @@ jobs:
             install-ns/ \
             lima-opensuse:/tmp/naviserver/install-ns/
       
+      - name: Install diffutils
+        run: ssh lima-opensuse 'sudo zypper --non-interactive install diffutils'
+
       - name: Build NaviServer
         run: |
           ssh lima-opensuse \
