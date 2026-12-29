@@ -1864,7 +1864,7 @@ NS_EXTERN void NsGetAuthprocs(Tcl_DString *dsPtr, NsServer *servPtr)
 /*
  * binder.c
  */
-NS_EXTERN Ns_ReturnCode NsPreBind(const char *args, const char *file);
+NS_EXTERN Ns_ReturnCode NsPreBind(const char *args, const char *file, NS_SOCKET inetdSock);
 NS_EXTERN void NsClosePreBound(void);
 
 /*

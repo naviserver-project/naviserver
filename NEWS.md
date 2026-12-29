@@ -1,9 +1,253 @@
 **********************************************************************
-# NaviServer 5.1.3, unreleased
+# NaviServer 5.2.0, unreleased
+**********************************************************************
+
+NaviServer 5.2.0 is a feature release that carries forward the bug fixes
+from 5.1.3. The fixes listed below are additional to that release.
+
+Changes relative to NaviServer 5.1.3:\
+315 files changed, 36140 insertions(+), 3910 deletions(-)
+
+New Features
+------------
+
+- **Module inventory and Tcl reloads**
+  - Use `ns_server modules` to see which native and Tcl components have
+    loaded for a virtual server. Modules that provide a version and build tag
+    can be matched to the code actually running on a machine. You can also
+    distinguish modules shared by the process from those loaded for one
+    virtual server.
+  - Use `ns_module files` to see the effective path of each Tcl file and
+    whether it can be reloaded. This is especially useful when a private
+    library overrides a file from a shared installation.
+  - Deploy changes to reloadable Tcl definitions without restarting the
+    server. `ns_module require` records dependencies and `ns_module reload`
+    reloads prerequisites before affected dependents, even across module
+    boundaries. The updated definitions are published to worker interpreters
+    through the normal blueprint mechanism.
+  - Reload selected core Tcl files with `ns_module reload -core`. Startup
+    files such as `init.tcl` and compiled module code still require a
+    restart for changes to take effect. For reloadable modules in the current
+    virtual server, the `nsstats` administration page offers a reload
+    button alongside the module inventory.
+  - Use `ns_package_provenance get` to see which file provided a Tcl
+    package and where it was successfully required. This helps track down
+    unexpected package versions and dependencies per virtual server.
+
+- **Database access and bulk imports**
+  - Pass application values as typed SQL bind parameters instead of building
+    quoted SQL strings. Driver capabilities determine which types can be
+    bound, including binary data and one-dimensional native SQL arrays.
+    `ns_db bindinfo` reports the capabilities of a particular handle.
+  - Use `ns_db withhandle` to acquire a pooled handle for a Tcl script
+    and return it to the pool even when the script exits with an error.
+    The command can also borrow a handle that the caller already owns.
+  - Use `ns_db batchinsert` to load prepared Tcl rows or an existing
+    record batch through a driver that supports bulk insertion. Column
+    mapping and explicit NULLs let callers describe the destination data.
+    The caller controls the transaction and can commit inserted rows and
+    their import checkpoint together.
+  - Use per-handle database statistics, where supported, to examine the
+    work done on one connection alongside the existing pool-wide totals.
+
+- **Outbound connections and DNS**
+  - Timed TCP connects can try IPv4 and IPv6 in parallel with staggered
+    starts. A slow or unreachable address family is less likely to delay
+    a usable connection on the other family. On a cold lookup, the core
+    can start using addresses from one family while the other lookup
+    completes.
+  - Use `-timeout` on `ns_addrbyhost` and `ns_hostbyaddr` to bound
+    how long a request waits for an uncached lookup. A zero timeout checks
+    only the cache. Tcl error codes let callers distinguish a timeout from
+    other DNS failures. The DNS wait and TCP connect have separate budgets.
+  - Bind `ns_connchan connect` to a specific local address or port using
+    `-localhost` and `-localport`. This lets applications select a source
+    interface on a host with multiple addresses.
+
+- **Detached HTTP responses**
+  - Use `ns_connchan detach -autoheaders` to hand a response to a
+    background job and free the connection thread for other requests.
+    NaviServer preserves the pending status and headers and emits them
+    before the first body write, or on close for a response without a body.
+  - The same Tcl code can send response headers over HTTP/1 or HTTP/3.
+    The background job still supplies the body and handles any framing
+    its response requires.
+
+- **Socket activation and startup**
+  - A service manager can bind listening sockets before NaviServer starts
+    and pass them to the server. This lets NaviServer run as an unprivileged
+    service account while accepting traffic on ports such as 80 and 443.
+    When the manager keeps the listener open during a restart, new
+    connections can queue while the server starts.
+  - On Linux, configure a systemd `.socket` unit with `Accept=no` and
+    build NaviServer with systemd support. On macOS, configure the job's
+    socket group as `NaviServerListeners`. Configure matching listener
+    addresses in NaviServer. Both integrations are experimental.
+    [systemd socket units](https://www.freedesktop.org/software/systemd/man/latest/systemd.socket) and
+    [Apple's launchd guide](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
+    describe the service-manager side.
+  - NaviServer can adopt TCP and UDP sockets and pathname-based Unix
+    stream sockets where the driver supports them. The systemd-compatible
+    path requires a build that detects `sd_listen_fds()`. The macOS
+    path uses `launch_activate_socket()`.
+  - On NetBSD and OpenBSD, configure a TCP service with `inetd` in
+    `wait` mode and launch `nsd --inetd -t /path/to/nsd.tcl`. Use the
+    absolute path to `nsd` as the first server argument in `inetd.conf`
+    and configure the matching address and port in NaviServer. The
+    process stays in the foreground and takes over the listener from
+    standard input without `-b`. When NaviServer exits, `inetd` keeps
+    the listener open and can start a new process on the next incoming
+    connection.
+    [NetBSD inetd(8)](https://man.netbsd.org/inetd.8) ·
+    [OpenBSD inetd(8)](https://man.openbsd.org/inetd.8)
+
+- **Static mappings and request registration**
+  - Map a method and URL prefix to the built-in static file handler in a
+    virtual server's fastpath configuration. An optional directory lets
+    administrators mount a separate tree, such as an ACME challenge
+    directory, without changing the site's page root or editing the
+    application handler.
+  - Use `-server` on request registration commands when a shared
+    initialization script needs to register handlers for a specific
+    virtual server.
+
+- **Shared state and caching**
+  - Use `nsv_array create -scope process` when trusted applications in
+    different virtual servers need to share a value or a coordination
+    record. Existing arrays continue to default to virtual-server scope.
+  - Use `nsv_array eval` to serialize multi-step updates among callers
+    that use the same array's coordination lock. This can protect a
+    read-modify-write sequence such as claiming responsibility for an
+    operation.
+  - Cache statistics distinguish collisions and waits, helping operators
+    see when several requests compete for the same computation.
+    `memoizetimeout` lets them cap how long a caller waits for a pending
+    memoized result.
+
+- **Request and response utilities**
+  - `ns_returnredirect` warns when a redirect URL is improperly encoded.
+    Applications can opt into repair mode to send the corrected URL, or
+    use silent mode to retain their existing handling of diagnostics.
+  - `ns_parsehtml -status` returns the parsed elements and the byte
+    positions of malformed markup. Applications that inspect submitted
+    HTML can locate the problematic text and decide how to report it.
+  - `ns_ip anonymize` applies configurable IPv4 and IPv6 masks. Tcl code
+    can use the same masking approach as the access logger before
+    exporting address data.
+  - The virtual-server option `logfail2banprobes` emits one dedicated log
+    notice per request when the form decoder recognizes a probe. Operators
+    can use the notice in a Fail2Ban filter, separately from routine
+    form-decoding warnings.
+
+- **Access-log analysis and import**
+  - Use `ns_accesslog scan` to read a fixed snapshot of a log in bounded
+    batches while the server continues appending entries. The scanner
+    preserves the original field text and can handle different logging
+    layouts through format options or auto-detection.
+  - Save a validated checkpoint between scans to resume work at the
+    previous record boundary. This supports periodic imports without
+    rereading the whole log or treating a partial final line as a record.
+  - Inspect sampled records as JSON triples or pass a batch to
+    `ns_db batchinsert`. An importer can save its checkpoint in the same
+    transaction as the inserted records.
+
+- **Connection-pool and scheduler diagnostics**
+  - `ns_server active -logidentifier -timings` links an active request
+    to its log entries and reports time spent queued, in filters, and
+    in the handler. This helps distinguish pool pressure from slow
+    authorization or application code.
+  - Enable `poolfulldiagnostics` on a pool to investigate what delayed
+    request completion when the queue filled. Rate-limited reports
+    separate work in trace filters, server traces, and cleanup, with
+    request log identifiers for correlation.
+  - `ns_info scheduler` separates dispatch lateness, worker wait, and
+    callback runtime. Operators can use these timings and the retained
+    and temporary worker counts to decide whether to tune the worker
+    pool or investigate a slow job.
+
+- **Runtime diagnostics and history**
+  - With NSF/NX loaded, `ns_stats describe` and `ns_stats snapshot`
+    let an administrator inspect the server layout and see current
+    request queues, worker counts, and process resource use. This
+    information is available from Tcl for administration tools.
+  - Enable periodic sampling to compare request rates, queue depths,
+    response timing averages, and CPU use over a recent window. The
+    sampler records the maximum waiting queue depth between samples, so
+    a short burst can be visible even when the queue has since drained.
+  - Keep recent samples in bounded memory, or configure optional SQLite
+    history to look back further and retain observations across restarts.
+    Sampling and persistent history are off by default.
+  - On Linux, inspect CPU ceilings imposed by cgroups and compare storage
+    stall observations with request queues. These measurements help
+    distinguish process limits and storage pressure from a shortage of
+    connection threads.
+
+Upgrade and Configuration Notes
+-------------------------------
+
+- Asynchronous log writing is enabled by default. Optional write batching
+  provides a byte limit and a flush interval, with pending writes drained
+  before rotation or shutdown.
+
+- The scheduler retains two reusable workers by default and starts one-shot
+  workers when those are busy. Set `schedthreads` to `-1` to restore
+  unlimited worker retention or to `0` for one-shot workers only.
+
+- The shipped NaviServer and OpenACS configurations disable the catch-all
+  outbound HTTPS certificate validation exception. Review logged failures
+  and use scoped exceptions where required when upgrading from 4.99.
+
+- Per-connection gzip state is released after requests by default to reduce
+  memory retention. The `compressstatepolicy` setting can retain it, and
+  existing configurations using `compresspreinit` retain their behavior.
+
+- The legacy C API `Ns_RegisterModule` is available in builds with
+  deprecated APIs enabled.
+
+Additional Bug Fixes
+--------------------
+
+- **Connection pools.** Correct an out-of-bounds write during pool
+  initialization and guard against concurrent dequeues that leave the
+  waiting queue empty. Active-request introspection reads metadata only
+  while a connection is running. Fix the argument storage for
+  `ns_server waiting -resetpeak`.
+
+- **HTTP handling.** Recognize the HTTPS default port when constructing
+  outbound Host headers and use the request-target authority for outbound
+  forward-proxy requests. Reject an HTTP/2 connection preface on HTTP/1
+  listeners. Restore query parsing for JSON requests with an empty body.
+
+- **Tcl interpreter blueprints.** Preserve provided package versions when
+  restoring worker interpreters, so compatible `package require` calls
+  can reuse packages already initialized.
+
+- **Database and mail handling.** Correct database handle initialization
+  and clean up failed scoped handle acquisition. Trim whitespace from
+  individual recipient addresses in `ns_sendmail`.
+
+- **Logging and portability.** Consolidate duplicate diagnostics for
+  rejected requests, bound script excerpts in slow-job logs, and correct
+  integer formatting for file offsets, byte counts, cache statistics,
+  and thread flags.
+
+Build and Tests
+---------------
+
+- The full regression suite passed on native Linux ARM64 with Tcl 9.0.5
+  under AddressSanitizer (ASan) and UndefinedBehaviorSanitizer (UBSan).
+
+- Build and documentation updates include LibreSSL 4.1 support, 5.2
+  documentation assets, and optional native C checks for atomics and
+  thread primitives.
+
+
+**********************************************************************
+# NaviServer 5.1.3, released 2026-12-28
 **********************************************************************
 
  Changes relative to NaviServer 5.1.2:\
- 68 files changed, 5217 insertions(+), 940 deletions(-)
+ 77 files changed, 5308 insertions(+), 978 deletions(-)
 
 Security Fixes:
 ---------------
@@ -160,6 +404,10 @@ Sample Configuration:
 Build and Tests:
 ----------------
 
+ - The full regression suite passed on native Linux ARM64 with Tcl
+   9.0.5 under AddressSanitizer (ASan) and UndefinedBehaviorSanitizer
+   (UBSan).
+
  - Add regression coverage for concurrent request handoff, shutdown
    with idle callbacks, recursive logging and log-filter removal,
    IPv6 Host aliases, and malformed query data.
@@ -186,11 +434,11 @@ Build and Tests:
 
 
 **********************************************************************
-# NaviServer 5.0.8, unreleased
+# NaviServer 5.0.8, released 2026-12-28
 **********************************************************************
 
  Changes relative to NaviServer 5.0.7:\
- 39 files changed, 1705 insertions(+), 235 deletions(-)
+ 47 files changed, 1779 insertions(+), 275 deletions(-)
 
 Security Fixes:
 ---------------
@@ -285,6 +533,10 @@ Bug Fixes:
 
 Build and Tests:
 ----------------
+
+ - The full regression suite passed on native Linux ARM64 with Tcl
+   9.0.5 under AddressSanitizer (ASan) and UndefinedBehaviorSanitizer
+   (UBSan).
 
  - Add regression coverage for concurrent request handoff, shutdown
    with idle callbacks, recursive logging and log-filter removal,

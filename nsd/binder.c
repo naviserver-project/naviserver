@@ -48,6 +48,10 @@ static Tcl_HashTable preboundUdp;
 static Tcl_HashTable preboundRaw;
 static Tcl_HashTable preboundUnix;
 
+#ifndef _WIN32
+static NS_SOCKET inetdListener = NS_INVALID_SOCKET;
+#endif
+
 static bool binderRunning = NS_FALSE;
 static NS_SOCKET binderRequest[2]  = { NS_INVALID_SOCKET, NS_INVALID_SOCKET };
 static NS_SOCKET binderResponse[2] = { NS_INVALID_SOCKET, NS_INVALID_SOCKET };
@@ -70,7 +74,8 @@ static int BindUnixWithMode(NS_SOCKET sock, const char *path, unsigned short mod
 static struct Prebind* PrebindAlloc(const char *proto, size_t reuses, struct sockaddr *saPtr)
     NS_GNUC_NONNULL(1,3);
 
-static bool PrebindGet(const char *proto, struct sockaddr *saPtr, NS_SOCKET *sockPtr)
+static bool PrebindGet(const char *proto, struct sockaddr *saPtr, NS_SOCKET *sockPtr,
+                       bool *alreadyListeningPtr)
     NS_GNUC_NONNULL(1,2,3);
 
 static void PrebindCloseSockets(const char *proto, struct sockaddr *saPtr, struct Prebind *pPtr)
@@ -85,12 +90,10 @@ static Ns_ReturnCode PrebindSystemdSockets(size_t *countPtr);
 static Ns_ReturnCode PrebindLaunchdSockets(size_t *countPtr);
 # endif
 
-# if defined(HAVE_SD_LISTEN_FDS) || defined(__APPLE__)
-static Ns_ReturnCode PrebindRegisterSocket(NS_SOCKET sock);
+static Ns_ReturnCode PrebindRegisterSocket(NS_SOCKET sock, bool fromInetd);
 static Ns_ReturnCode PrebindRegisterInetSocket(const char *proto, NS_SOCKET sock, const struct sockaddr *saPtr)
     NS_GNUC_NONNULL(1,3);
 static struct Prebind *PrebindAppendSocket(struct Prebind *pPtr, NS_SOCKET sock);
-# endif
 
 static Tcl_HashEntry *PrebindCreateHashEntry(
     Tcl_HashTable *tablePtr, const struct sockaddr *saPtr, int *isNewPtr)
@@ -261,7 +264,8 @@ PrebindAlloc(const char *proto, size_t reuses, struct sockaddr *saPtr)
  *----------------------------------------------------------------------
  */
 static bool
-PrebindGet(const char *proto, struct sockaddr *saPtr, NS_SOCKET *sockPtr)
+PrebindGet(const char *proto, struct sockaddr *saPtr, NS_SOCKET *sockPtr,
+           bool *alreadyListeningPtr)
 {
     struct NS_SOCKADDR_STORAGE key;
     Tcl_HashTable *tablePtr;
@@ -300,6 +304,11 @@ PrebindGet(const char *proto, struct sockaddr *saPtr, NS_SOCKET *sockPtr)
             if (pPtr->sockets[i] != NS_INVALID_SOCKET) {
                 *sockPtr = pPtr->sockets[i];
                 pPtr->sockets[i] = NS_INVALID_SOCKET;
+                if (*sockPtr == inetdListener) {
+                    assert(alreadyListeningPtr != NULL);
+                    *alreadyListeningPtr = NS_TRUE;
+                    inetdListener = NS_INVALID_SOCKET;
+                }
                 break;
             }
         }
@@ -402,9 +411,9 @@ Ns_SockListenEx(const char *address, unsigned short port, int backlog, bool reus
     struct sockaddr     *saPtr = (struct sockaddr *)&sa;
 
     if (Ns_GetSockAddr(saPtr, address, port) == NS_OK) {
-        bool found;
+        bool found, alreadyListening = NS_FALSE;
 
-        found = PrebindGet("tcp", saPtr, &sock);
+        found = PrebindGet("tcp", saPtr, &sock, &alreadyListening);
         if (!found) {
             /*
              * Prebind did not find a prebound entry, try to bind now.
@@ -419,11 +428,12 @@ Ns_SockListenEx(const char *address, unsigned short port, int backlog, bool reus
                 return NS_INVALID_SOCKET;
             }
 
-        } else {
-            //fprintf(stderr, "listen on port %hd already prebound\n", port);
+        } else if (alreadyListening) {
+            Ns_LogSockaddr(Notice, "prebind: using inetd listener for ", saPtr);
         }
 
-        if (sock != NS_INVALID_SOCKET && listen(sock, backlog) == -1) {
+        /* Preserve the backlog set by inetd on its listener. */
+        if (sock != NS_INVALID_SOCKET && !alreadyListening && listen(sock, backlog) == -1) {
             /*
              * Can't listen; close the opened socket
              */
@@ -487,7 +497,7 @@ Ns_SockListenUdp(const char *address, unsigned short port, bool reuseport)
         bool found;
 
 #ifndef _WIN32
-        found = PrebindGet("udp", saPtr, &sock);
+        found = PrebindGet("udp", saPtr, &sock, NULL);
 #else
         found = NS_FALSE;
 #endif
@@ -1076,7 +1086,7 @@ PrebindSystemdSockets(size_t *countPtr)
     }
 
     for (int i = 0; i < n; i++) {
-        if (PrebindRegisterSocket(SD_LISTEN_FDS_START + i) != NS_OK) {
+        if (PrebindRegisterSocket(SD_LISTEN_FDS_START + i, NS_FALSE) != NS_OK) {
             return NS_ERROR;
         }
         (*countPtr)++;
@@ -1139,7 +1149,7 @@ PrebindLaunchdSockets(size_t *countPtr)
     }
 
     for (size_t i = 0u; i < count; i++) {
-        status = PrebindRegisterSocket(fds[i]);
+        status = PrebindRegisterSocket(fds[i], NS_FALSE);
         if (status != NS_OK) {
             break;
         }
@@ -1223,7 +1233,6 @@ PrebindSockaddrKey(struct NS_SOCKADDR_STORAGE *keyPtr,
     }
 }
 
-# if defined(HAVE_SD_LISTEN_FDS) || defined(__APPLE__)
 /*
  *----------------------------------------------------------------------
  *
@@ -1343,7 +1352,7 @@ PrebindRegisterInetSocket(const char *proto, NS_SOCKET sock,
  *----------------------------------------------------------------------
  */
 static Ns_ReturnCode
-PrebindRegisterSocket(NS_SOCKET sock)
+PrebindRegisterSocket(NS_SOCKET sock, bool fromInetd)
 {
     struct NS_SOCKADDR_STORAGE sa;
     struct sockaddr           *saPtr = (struct sockaddr *)&sa;
@@ -1369,9 +1378,15 @@ PrebindRegisterSocket(NS_SOCKET sock)
         return NS_ERROR;
     }
 
+    if (fromInetd && (type != SOCK_STREAM
+                      || (saPtr->sa_family != AF_INET && saPtr->sa_family != AF_INET6))) {
+        Ns_Log(Error, "prebind: --inetd requires an IPv4 or IPv6 TCP socket");
+        return NS_ERROR;
+    }
+
     /*
-     * A stream descriptor supplied with Accept=no must be a listening
-     * socket. A connected descriptor usually indicates Accept=yes.
+     * Socket activation supplies a listener. A connected descriptor
+     * usually indicates inetd nowait or systemd Accept=yes.
      */
     if (type == SOCK_STREAM) {
         int accepting = 0;
@@ -1385,7 +1400,7 @@ PrebindRegisterSocket(NS_SOCKET sock)
                        sock);
                 return NS_ERROR;
             }
-        } else if (errno == ENOPROTOOPT) {
+        } else if (!fromInetd && errno == ENOPROTOOPT) {
             /*
              * SO_ACCEPTCONN is defined but cannot be queried on this
              * platform. At least reject a connected stream descriptor.
@@ -1560,7 +1575,6 @@ PrebindRegisterSocket(NS_SOCKET sock)
         return NS_ERROR;
     }
 }
-# endif /* HAVE_SD_LISTEN_FDS || __APPLE__ */
 
 /*
  *----------------------------------------------------------------------
@@ -1582,7 +1596,7 @@ PrebindRegisterSocket(NS_SOCKET sock)
  *----------------------------------------------------------------------
  */
 Ns_ReturnCode
-NsPreBind(const char *args, const char *file)
+NsPreBind(const char *args, const char *file, NS_SOCKET inetdSock)
 {
     Ns_ReturnCode status = NS_OK;
 
@@ -1595,13 +1609,25 @@ NsPreBind(const char *args, const char *file)
     status = PrebindLaunchdSockets(&inherited);
 #endif /* HAVE_SD_LISTEN_FDS || __APPLE__ */
 
-#if defined(HAVE_SD_LISTEN_FDS) || defined(__APPLE__)
     if (status != NS_OK) {
         return status;
     }
+    if (inetdSock != NS_INVALID_SOCKET) {
+        if (inherited > 0u) {
+            Ns_Log(Error, "prebind: --inetd conflicts with other socket activation");
+            status = NS_ERROR;
+        } else {
+            status = PrebindRegisterSocket(inetdSock, NS_TRUE);
+        }
+        if (status == NS_OK) {
+            inetdListener = inetdSock;
+        } else {
+            (void)ns_sockclose(inetdSock);
+        }
+        return status;
+    }
     /*
-     * When inherited sockets are provided, reject traditional prebind
-     * options for now and treat the two mechanisms as alternatives.
+     * Treat service manager sockets and explicit prebinding as alternatives.
      */
     if (inherited > 0u && (args != NULL || file != NULL)) {
         Ns_Log(Error,
@@ -1610,7 +1636,6 @@ NsPreBind(const char *args, const char *file)
                inherited, inherited == 1u ? "" : "s");
         return NS_ERROR;
     }
-#endif
 
     if (inherited == 0u) {
         if (args != NULL) {
@@ -1652,6 +1677,13 @@ NsClosePreBound(void)
     struct sockaddr       *saPtr;
 
     Ns_MutexLock(&lock);
+
+    if (inetdListener != NS_INVALID_SOCKET) {
+        Ns_MutexUnlock(&lock);
+        /* Ns_Fatal exits immediately, so write the diagnostic synchronously. */
+        (void)NsAsyncWriterQueueDisable(NS_TRUE);
+        Ns_Fatal("prebind: no configured TCP driver claimed the inetd listener");
+    }
 
     /*
      * Close TCP sockets
