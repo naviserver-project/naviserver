@@ -14,9 +14,9 @@ jobs:
 
     env:
       CC: gcc-9
-      TCLTAG: core-8-6-17
+      TCLTAG: core-8-6-19
       TCLLIB_VERSION:
-      NSF_VERSION: 2.3.0
+      NSF_VERSION: 2.5.0
       NS_MODULES:
       TDOM_VERSION: 0.9.1
       WITH_DEPRECATED: 1
