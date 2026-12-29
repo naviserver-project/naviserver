@@ -17,6 +17,12 @@
 
 #include "nsd.h"
 
+#ifndef _WIN32
+# include <syslog.h>
+
+static NS_SOCKET PrepareInetdSocket(void);
+#endif
+
 /*
  * The following structure is used to pass command line args to
  * the command interpreter thread.
@@ -105,12 +111,15 @@ Ns_Main(int argc, char *const* argv, Ns_ServerInitProc *initProc)
     int            sig, optionIndex, exitCode;
     Ns_Time        timeout;
     Ns_Set        *set;
+    const char    *executable;
     bool           testMode = NS_FALSE;
     Ns_DList       cfgNames, cfgContents;
     bool           cfgIsDir = NS_FALSE;
 #ifndef _WIN32
     bool           debug = NS_FALSE;
     bool           forked = NS_FALSE;
+    bool           inetd = NS_FALSE;
+    NS_SOCKET      inetdSock = NS_INVALID_SOCKET;
     char           mode = '\0';
     const char    *root = NULL, *garg = NULL, *uarg = NULL, *server = NULL;
     const char    *bindargs = NULL, *bindfile = NULL;
@@ -168,6 +177,12 @@ Ns_Main(int argc, char *const* argv, Ns_ServerInitProc *initProc)
         if (argv[optionIndex][0] != '-') {
             break;
         }
+#ifndef _WIN32
+        if (STREQ(argv[optionIndex], "--inetd")) {
+            inetd = NS_TRUE;
+            continue;
+        }
+#endif
         switch (argv[optionIndex][1]) {
         case 'h':
             UsageMsg(0);
@@ -266,6 +281,23 @@ Ns_Main(int argc, char *const* argv, Ns_ServerInitProc *initProc)
             UsageError("invalid option: -%c", argv[optionIndex][1]);
         }
     }
+#ifndef _WIN32
+    if (inetd) {
+        if ((mode != '\0' && mode != 'i') || testMode
+            || bindargs != NULL || bindfile != NULL) {
+            syslog(LOG_ERR, "--inetd conflicts with -c, -f, -w, -V, -T, -b or -B");
+            UsageError("--inetd conflicts with -c, -f, -w, -V, -T, -b or -B");
+        }
+        inetdSock = PrepareInetdSocket();
+        if (inetdSock == NS_INVALID_SOCKET) {
+            int error = errno;
+
+            syslog(LOG_ERR, "cannot prepare --inetd listener: %s", strerror(error));
+            UsageError("cannot prepare --inetd listener: %s", strerror(error));
+        }
+        mode = 'i';
+    }
+#endif
     if (mode == 'V') {
         printf("%s/%s\n", PACKAGE_NAME, PACKAGE_VERSION);
         printf("   Tag:             %s\n", Ns_InfoTag());
@@ -297,7 +329,16 @@ Ns_Main(int argc, char *const* argv, Ns_ServerInitProc *initProc)
     /*
      * We need the name of the executable already in the test mode.
      */
-    nsconf.nsd = ns_strdup(Tcl_GetNameOfExecutable());
+    executable = Tcl_GetNameOfExecutable();
+    if (executable == NULL || *executable == '\0') {
+#ifndef _WIN32
+        if (inetd) {
+            syslog(LOG_ERR, "--inetd could not locate nsd: use its absolute path as the first server argument");
+        }
+#endif
+        Ns_Fatal("nsmain: cannot determine pathname of nsd executable from '%s'", argv[0]);
+    }
+    nsconf.nsd = ns_strdup(executable);
 
     if (testMode) {
         if (nsconf.configFile == NULL) {
@@ -552,8 +593,11 @@ Ns_Main(int argc, char *const* argv, Ns_ServerInitProc *initProc)
      * Perform these operations before a possible setuid or chroot, which
      * might hide /etc/resolv.conf required to resolve name-based addresses.
      */
-    status = NsPreBind(bindargs, bindfile);
+    status = NsPreBind(bindargs, bindfile, inetdSock);
     if (status != NS_OK) {
+        if (inetd) {
+            syslog(LOG_ERR, "--inetd prebind failed: expected a TCP listener on standard input from inetd wait mode");
+        }
         Ns_Fatal("nsmain: prebind failed");
     }
 
@@ -1061,6 +1105,12 @@ Ns_Main(int argc, char *const* argv, Ns_ServerInitProc *initProc)
     NsStartServers();
     NsStartDrivers();
 
+#ifndef _WIN32
+    if (inetd) {
+        NsClosePreBound();
+    }
+#endif
+
     /*
      * Signal startup is complete.
      */
@@ -1105,7 +1155,9 @@ Ns_Main(int argc, char *const* argv, Ns_ServerInitProc *initProc)
      */
 
 #ifndef _WIN32
-    NsClosePreBound();
+    if (!inetd) {
+        NsClosePreBound();
+    }
     NsStopBinder();
 #endif
 
@@ -1402,6 +1454,54 @@ LogTclVersion(void)
 }
 
 
+#ifndef _WIN32
+/*
+ * Keep the listener above the standard descriptors and out of descendants.
+ * BSD inetd can put the same listener on stdout and stderr as well.
+ */
+static NS_SOCKET
+PrepareInetdSocket(void)
+{
+    NS_SOCKET sock = fcntl(STDIN_FILENO, F_DUPFD, STDERR_FILENO + 1);
+
+    if (sock != NS_INVALID_SOCKET) {
+        int nullFd = ns_open(DEVNULL, O_RDWR, 0);
+        int fd;
+
+        if (nullFd != -1 && fcntl(sock, F_SETFD, FD_CLOEXEC) != -1) {
+            for (fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
+                int type;
+                socklen_t len = (socklen_t)sizeof(type);
+
+                if ((fd == STDIN_FILENO || getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) == 0)
+                    && dup2(nullFd, fd) == -1) {
+                    break;
+                }
+            }
+        } else {
+            fd = STDIN_FILENO;
+        }
+
+        if (fd <= STDERR_FILENO) {
+            int error = errno;
+
+            (void)ns_close(sock);
+            sock = NS_INVALID_SOCKET;
+            errno = error;
+        }
+        if (nullFd > STDERR_FILENO) {
+            int error = errno;
+
+            (void)ns_close(nullFd);
+            errno = error;
+        }
+    }
+
+    return sock;
+}
+#endif
+
+
 /*
  *----------------------------------------------------------------------
  *
@@ -1440,7 +1540,7 @@ UsageMsg(int exitCode)
         "Usage: %s [-h|V] [-c|f|I|R|S] "
 #else
         "Usage: %s [-h|V] [-c|f|i|w] "
-        "[-u <user>] [-g <group>] [-r <path>] [-b <address:port>|-B <file>] "
+        "[-u <user>] [-g <group>] [-r <path>] [-b <address:port>|-B <file>] [--inetd] "
 #endif
         "[-s <server>] [-t <file> [-T]]\n"
         "\n"
@@ -1454,6 +1554,7 @@ UsageMsg(int exitCode)
         "  -S  start Win32 service\n"
 #else
         "  -i  inittab mode\n"
+        "  --inetd  adopt a TCP listener on standard input (inetd wait mode)\n"
         "  -w  watchdog mode (restart a failed server)\n"
         "  -d  debugger-friendly mode (ignore SIGINT)\n"
         "  -u  run as <user>\n"
