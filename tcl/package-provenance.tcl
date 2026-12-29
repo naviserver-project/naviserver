@@ -9,7 +9,7 @@ namespace eval ::ns_package_provenance {}
 
 proc ns_package_provenance {command args} {
     if {$command ne "get" || [llength $args] ni {1 2}} {
-        error {wrong # args: should be "ns_package_provenance get package ?version?"}
+        error {wrong # args: should be "ns_package_provenance get /package/ ?/version/?"}
     }
     set name [lindex $args 0]
     set version [expr {[llength $args] == 2 ? [lindex $args 1] : [package provide $name]}]
