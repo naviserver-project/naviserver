@@ -532,7 +532,7 @@ static Ns_Mutex quicDriverInitLock;
  */
 static void        ossl_conn_log_close_info(NsTLSConfig *dc, SSL_CONN_CLOSE_INFO *cciPtr) NS_GNUC_NONNULL(1,2);
 static bool        ossl_conn_maybe_log_first_shutdown(ConnCtx *cc, const char* label) NS_GNUC_NONNULL(1,2);
-static void        ossl_stream_log_state(NsTLSConfig *dc, SSL *stream, const char *label) NS_GNUC_NONNULL(1,2,3);
+static void        ossl_stream_log_state(NsTLSConfig *dc, SSL *stream, const char *label) NS_GNUC_NONNULL(1,3);
 static void        ossl_log_stream_and_conn_states(ConnCtx *cc, SSL *s, SSL *conn, int st_expect, const char *where) NS_GNUC_NONNULL(1,2);
 static void        ossl_log_handshake_state(SSL *conn) NS_GNUC_NONNULL(1) NS_GNUC_UNUSED;
 static void        ossl_log_error_detail(int err, const char *msg)  NS_GNUC_NONNULL(2) NS_GNUC_UNUSED;
@@ -906,15 +906,25 @@ ossl_conn_maybe_log_first_shutdown(ConnCtx *cc, const char *label)
  *
  *      Helper to log the current state of a QUIC stream, including
  *      stream ID, type, read/write state, and internal I/O flags.
+ *      The stream may be NULL if shutdown starts before it is opened.
  *
  * Results:
  *      None.
  *
  *----------------------------------------------------------------------
  */
-static void ossl_stream_log_state(NsTLSConfig *dc, SSL *stream, const char *label) {
-    uint64_t   sid = SSL_get_stream_id(stream);
-    StreamCtx *sc = SSL_get_ex_data(stream, dc->u.h3.sc_idx);
+static void
+ossl_stream_log_state(NsTLSConfig *dc, SSL *stream, const char *label)
+{
+    uint64_t   sid;
+    StreamCtx *sc;
+
+    if (stream == NULL) {
+        Ns_Log(Ns_LogQuicDebug, "[%lld] %s: (no stream)", (long long)dc->iter, label);
+        return;
+    }
+    sid = SSL_get_stream_id(stream);
+    sc = SSL_get_ex_data(stream, dc->u.h3.sc_idx);
 
     if (!sc || !sc->ssl) {
         Ns_Log(Ns_LogQuicDebug, "[%lld] %s sid=%llu: (no ctx/ssl)", (long long)dc->iter, label, (long long)sid);
