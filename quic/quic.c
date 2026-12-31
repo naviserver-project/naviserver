@@ -3725,17 +3725,27 @@ h3_conn_write_step(ConnCtx *cc)
                     && i == 0
                     && off < vecs[i].len) {
                     const uint8_t *bufPtr = vecs[i].base + off;
-                    size_t         varint1_len = quic_varint_len(bufPtr[0]);
-                    uint64_t       varint1     = quic_varint_decode(bufPtr, vecs[i].len  - off);
-                    size_t         varint2_len = quic_varint_len(bufPtr[varint1_len]);
-                    uint64_t       varint2     = quic_varint_decode(bufPtr+varint1_len, vecs[i].len - (off + varint1_len));
+                    size_t         avail = vecs[i].len - off;
+                    size_t         firstLen = quic_varint_len(bufPtr[0]);
 
-                    Ns_Log(Ns_LogQuicDebug, "[%lld] H3[%lld] SANITY CHECK"
-                           " varint 1: len %ld value %" PRIu64
-                           " varint 2: len %ld value %" PRIu64,
-                           (long long)dc->iter, (long long)sc->quic_sid,
-                           varint1_len, varint1,
-                           varint2_len, varint2);
+                    /*
+                     * The vector may end inside either varint. Check that
+                     * the second varint starts inside the buffer before
+                     * reading its first byte, then check its full length.
+                     */
+                    if (firstLen < avail) {
+                        const uint8_t *second = bufPtr + firstLen;
+                        size_t         secondLen = quic_varint_len(second[0]);
+
+                        if (secondLen <= avail - firstLen) {
+                            Ns_Log(Ns_LogQuicDebug, "[%lld] H3[%lld] write vector:"
+                                   " varint 1: len %zu value %" PRIu64
+                                   " varint 2: len %zu value %" PRIu64,
+                                   (long long)dc->iter, (long long)sc->quic_sid,
+                                   firstLen, quic_varint_decode(bufPtr, firstLen),
+                                   secondLen, quic_varint_decode(second, secondLen));
+                        }
+                    }
                 }
 
                 if (Ns_LogSeverityEnabled(Ns_LogQuicDebug)) {
