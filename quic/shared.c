@@ -344,27 +344,35 @@ SharedStreamInit(SharedStream *ss, SharedState *owner, int64_t sid,
  *----------------------------------------------------------------------
  * SharedStreamDestroy --
  *
- *      Teardown helper: clear TX queues under the stream lock.
+ *      Clear TX queues under the stream lock when one is attached.
+ *      A failed registration can destroy an unpublished stream before
+ *      it borrows its pollset lock.
  *
  * Results:
  *      None.
  *
  * Side effects:
- *      Acquires ss->lock; calls ChunkQueueClear() on tx_queued/pending,
- *      releasing any queued buffers. Does not destroy ss->lock or free ss;
- *      caller must ensure no concurrent users.
+ *      Releases queued buffers and destroys the send condition variable.
+ *      Does not destroy ss->lock or free ss; caller must ensure no
+ *      concurrent users.
  *----------------------------------------------------------------------
  */
 void SharedStreamDestroy(SharedStream *ss) {
-    SharedCounterStatsIncr(&sharedCounterStats.counters.stream_destroy_lock);
-    Ns_MutexLock(&ss->lock);
+    const bool haveLock = ss->lock != NULL;
+
+    if (haveLock) {
+        SharedCounterStatsIncr(&sharedCounterStats.counters.stream_destroy_lock);
+        Ns_MutexLock(&ss->lock);
+    }
     assert(ss->send_waiters == 0u);
     ChunkQueueClear(&ss->tx_queued);
     ChunkQueueClear(&ss->tx_pending);
     ss->tx_buffered = 0u;
     ss->send_wake_proc = NULL;
     ss->send_wake_arg  = NULL;
-    Ns_MutexUnlock(&ss->lock);
+    if (haveLock) {
+        Ns_MutexUnlock(&ss->lock);
+    }
     Ns_CondDestroy(&ss->send_cond);
 }
 
