@@ -576,6 +576,7 @@ static void     quic_udp_set_sndbuf(int fd, size_t sndbuf_bytes);
 static size_t   quic_varint_len(uint8_t b0);
 static uint64_t quic_varint_decode(const uint8_t *p, size_t n) NS_GNUC_NONNULL(1);
 static SSL*     quic_sid_to_stream(ConnCtx *cc, uint64_t sid) NS_GNUC_NONNULL(1);
+static void     quic_conn_clear_stream_cache(ConnCtx *cc, const SSL *stream) NS_GNUC_NONNULL(1,2);
 
 /* QUIC Event handling & dispatch */
 static void     quic_conn_handle_ic(SSL *listener_ssl, Driver *drvPtr) NS_GNUC_NONNULL(1,2);
@@ -1979,8 +1980,9 @@ quic_conn_set_sockaddr(SSL *ssl, struct sockaddr *saPtr, socklen_t *saLen)
  *      Binds the streams to nghttp3 and initiates HTTP/3 output and
  *      QUIC event processing.
  *
- *      On failure, detaches registered stream contexts, frees created
- *      stream objects, and resets their stored pointers and IDs.
+ *      On failure, detaches registered streams for deferred cleanup,
+ *      frees unregistered stream objects, and clears cached pointers
+ *      and IDs.
  *      Capturing an OpenSSL failure drains the calling thread's error
  *      queue. Diagnostic storage is allocated only on failure.
  *
@@ -2161,23 +2163,23 @@ openssl_err:
     }
 
 cleanup_err:
+    /*
+     * Once registered, the pollset owns the SSL object and will free
+     * it after detachment. Free only the objects we still own here.
+     */
     if (rsc != NULL) {
         PollsetDetachStream(rsc, "server QPACK decoder setup failed");
+    } else {
+        SSL_free(h3ssl->rstream);
     }
     if (psc != NULL) {
         PollsetDetachStream(psc, "server QPACK encoder setup failed");
+    } else {
+        SSL_free(h3ssl->pstream);
     }
     if (csc != NULL) {
         PollsetDetachStream(csc, "server control stream setup failed");
-    }
-
-    if (h3ssl->rstream != NULL) {
-        SSL_free(h3ssl->rstream);
-    }
-    if (h3ssl->pstream != NULL) {
-        SSL_free(h3ssl->pstream);
-    }
-    if (h3ssl->cstream != NULL) {
+    } else {
         SSL_free(h3ssl->cstream);
     }
 
@@ -2642,7 +2644,7 @@ static uint64_t quic_varint_decode(const uint8_t *p, size_t n) {
  *
  * Results:
  *      Returns the corresponding SSL* stream object if found,
- *      or NULL if the stream does not exist or has been freed.
+ *      or NULL if no attached stream matches the ID.
  *
  * Side effects:
  *      None.
@@ -2661,9 +2663,49 @@ static SSL *quic_sid_to_stream(ConnCtx *cc, uint64_t sid)
     if (stream == NULL) {
         StreamCtx *sc = StreamCtxGet(cc, (int64_t)sid, 0);
 
-        stream = sc != NULL ? sc->ssl : NULL;
+        stream = sc != NULL && sc->pidx != (size_t)-1 ? sc->ssl : NULL;
     }
     return stream;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * quic_conn_clear_stream_cache --
+ *
+ *      Discard cached references to a detached control or QPACK stream.
+ *      The deferred cleanup list keeps ownership of the SSL object.
+ *
+ * Results:
+ *      None.
+ *
+ * Side effects:
+ *      Clears the matching pointer and stream ID in the connection.
+ *
+ *----------------------------------------------------------------------
+ */
+static void
+quic_conn_clear_stream_cache(ConnCtx *cc, const SSL *stream)
+{
+    if (cc->h3ssl.cstream == stream) {
+        cc->h3ssl.cstream = NULL;
+        cc->h3ssl.cstream_id = UINT64_MAX;
+    } else if (cc->h3ssl.pstream == stream) {
+        cc->h3ssl.pstream = NULL;
+        cc->h3ssl.pstream_id = UINT64_MAX;
+    } else if (cc->h3ssl.rstream == stream) {
+        cc->h3ssl.rstream = NULL;
+        cc->h3ssl.rstream_id = UINT64_MAX;
+    } else if (cc->client_control_ssl == stream) {
+        cc->client_control_ssl = NULL;
+        cc->client_control_sid = UINT64_MAX;
+    } else if (cc->client_qpack_enc_ssl == stream) {
+        cc->client_qpack_enc_ssl = NULL;
+        cc->client_qpack_enc_sid = UINT64_MAX;
+    } else if (cc->client_qpack_dec_ssl == stream) {
+        cc->client_qpack_dec_ssl = NULL;
+        cc->client_qpack_dec_sid = UINT64_MAX;
+    }
 }
 
 /* QUIC Event handling & dispatch */
@@ -3647,6 +3689,12 @@ h3_conn_write_step(ConnCtx *cc)
         }
 
         sc = SSL_get_ex_data(stream, h3->sc_idx);
+        if (unlikely(sc == NULL)) {
+            Ns_Log(Error, "[%lld] H3[%lld] write: registered stream has no context",
+                   (long long)dc->iter, (long long)sid);
+            quic_conn_enter_shutdown(cc, "stream context missing", NGHTTP3_H3_INTERNAL_ERROR);
+            return NS_FALSE;
+        }
 
         //Ns_Log(Ns_LogQuicDebug, "[%lld] H3 write map: nghttp3 sid=%lld -> ssl %p (sid=%llu) kind=%s",
         //       (long long)dc->iter, (long long)sid, (void*)stream, (uint64_t)SSL_get_stream_id(stream),
@@ -7464,6 +7512,11 @@ StreamCtxRegister(ConnCtx *cc, SSL *s, uint64_t sid, H3StreamKind kind)
                  * StreamCtxFree() unless dispatch ownership was transferred.
                  */
                 NsSockAccept(drvPtr, SSL_get_fd(s), (Ns_Sock**)&sc->nsSock, &now, s);
+                if (unlikely(sc->nsSock == NULL)) {
+                    StreamCtxUnregister(sc);
+                    StreamCtxFree(sc);
+                    return NULL;
+                }
 
                 (void)ns_inet_ntop((const struct sockaddr *)&sc->nsSock->sa, buffer, NS_IPADDR_SIZE);
                 Ns_Log(Ns_LogQuicDebug, "[%lld] H3 STREAM accept SockAccept returns sockPtr %p IP %s",
@@ -8174,21 +8227,15 @@ static inline size_t PollsetAddStream(NsTLSConfig *dc, SSL *stream, uint64_t eve
  *      all necessary setup for QUIC stream lifecycle tracking and event
  *      polling.
  *
- *      Specifically, it:
- *        - Sets the stream to nonblocking mode
- *        - Associates the app data (NsTLSConfig) and ex_data (ConnCtx, StreamCtx)
- *        - Allocates and registers a new StreamCtx for the stream
- *        - Determines the appropriate poll event mask based on stream kind
- *        - Adds the stream to the active pollset for monitoring
- *
  * Results:
- *      Returns a pointer to the initialized StreamCtx on success,
- *      or NULL if stream registration or setup fails.
+ *      Returns the initialized StreamCtx and transfers ownership of the
+ *      SSL object to the pollset on success. On failure, returns NULL
+ *      and leaves the SSL object owned by the caller.
  *
  * Side effects:
- *      - Modifies SSL ex_data to attach StreamCtx and connection context.
- *      - Extends the pollset with a new entry for the stream.
- *      - May log errors or warnings on invalid stream IDs or setup failures.
+ *      Sets the stream to nonblocking mode and attaches driver data.
+ *      On success, attaches the StreamCtx to the SSL object and adds
+ *      the stream to the pollset. Logs setup errors.
  *
  *----------------------------------------------------------------------
  */
@@ -8206,8 +8253,11 @@ PollsetAddStreamRegister(ConnCtx *cc, SSL *s, H3StreamKind kind)
         return NULL;
     }
 
-    OSSL_TRY(SSL_set_blocking_mode(s, 0));
-    SSL_set_app_data(s, dc);
+    if (SSL_set_blocking_mode(s, 0) != 1 || SSL_set_app_data(s, dc) != 1) {
+        Ns_Log(Error, "PollsetAddStreamRegister: cannot configure %s stream",
+               H3StreamKind_str(kind));
+        return NULL;
+    }
 
     sc = StreamCtxRegister(cc, s, sid, kind);
     if (sc == NULL) {
@@ -8215,7 +8265,13 @@ PollsetAddStreamRegister(ConnCtx *cc, SSL *s, H3StreamKind kind)
                H3StreamKind_str(kind));
         return NULL;
     }
-    SSL_set_ex_data(s, dc->u.h3.sc_idx, sc);
+    if (SSL_set_ex_data(s, dc->u.h3.sc_idx, sc) != 1) {
+        Ns_Log(Error, "PollsetAddStreamRegister: cannot attach stream context for %s",
+               H3StreamKind_str(kind));
+        StreamCtxUnregister(sc);
+        StreamCtxFree(sc);
+        return NULL;
+    }
 
     switch (kind) {
     case H3_KIND_CTRL:
@@ -8700,11 +8756,13 @@ PollsetMarkDead(ConnCtx *cc, SSL *ssl, const char *msg)
         /*
          * Remove the SSL object from the active pollset and retain it in the
          * independent dead-items list for deferred cleanup by PollsetSweep().
+         * Drop cached stream pointers before the cleanup can free them.
          *
          * Clearing ssl_items preserves the convention that a NULL entry denotes
          * an inactive pollset slot. Poll interest is disabled and the earliest
          * inactive slot is recorded for later consolidation.
          */
+        quic_conn_clear_stream_cache(cc, detached);
         Ns_DListAppend(&h3->dead_items, detached);
 
         h3->ssl_items.data[idx]    = NULL;
@@ -11079,12 +11137,7 @@ QuicThread(void *arg)
                         } else {
                             int st = SSL_get_stream_type(stream);
                             ++accepted;
-                            if (st == SSL_STREAM_TYPE_READ) {
-                                /* client-initiated unidirectional */
-                                PollsetAddStreamRegister(cc, stream, H3_KIND_CLIENT_UNI);
-                                QuicMemStatsIncr(&quicMemStats.counters.accept_stream);
-
-                            } else if (st == SSL_STREAM_TYPE_BIDI && draining) {
+                            if (st == SSL_STREAM_TYPE_BIDI && draining) {
                                 const SSL_STREAM_RESET_ARGS args = {
                                     .quic_error_code = NGHTTP3_H3_REQUEST_REJECTED
                                 };
@@ -11092,17 +11145,35 @@ QuicThread(void *arg)
                                 (void)SSL_stream_reset(stream, &args, sizeof(args));
                                 SSL_free(stream);
 
-                            } else if (st == SSL_STREAM_TYPE_BIDI) {
-                                /* client-initiated request stream */
-                                sc = PollsetAddStreamRegister(cc, stream, H3_KIND_BIDI_REQ);
-                                Ns_Log(Ns_LogQuicDebug, "[%lld] H3D item %d: registered BIDI with cc %p sc %p nsSock %p",
-                                       (long long)dc->iter, i, (void*)cc, (void*)sc, (void*)sc->nsSock);
+                            } else if (st == SSL_STREAM_TYPE_READ || st == SSL_STREAM_TYPE_BIDI) {
+                                H3StreamKind kind = st == SSL_STREAM_TYPE_READ
+                                    ? H3_KIND_CLIENT_UNI : H3_KIND_BIDI_REQ;
+                                StreamCtx *streamCtx = PollsetAddStreamRegister(cc, stream, kind);
+
+                                if (unlikely(streamCtx == NULL)) {
+                                    /*
+                                     * The caller still owns this stream. A UNI
+                                     * stream may be a required HTTP/3 stream;
+                                     * close the connection on setup failure.
+                                     */
+                                    SSL_free(stream);
+                                    quic_conn_enter_shutdown(cc, "incoming stream registration failed",
+                                                             NGHTTP3_H3_INTERNAL_ERROR);
+                                    goto skip;
+                                }
                                 QuicMemStatsIncr(&quicMemStats.counters.accept_stream);
+                                if (kind == H3_KIND_BIDI_REQ) {
+                                    Ns_Log(Ns_LogQuicDebug,
+                                           "[%lld] H3D item %d: registered BIDI with cc %p sc %p nsSock %p",
+                                           (long long)dc->iter, i, (void *)cc, (void *)streamCtx,
+                                           (void *)streamCtx->nsSock);
+                                }
 
                             } else {
                                 Ns_Log(Warning, "[%lld] H3D item %d: unexpected incoming stream"
                                        " with type %s", (long long)dc->iter, i, ossl_quic_stream_type_str(st));
                                 SSL_shutdown(stream);
+                                SSL_free(stream);
                             }
                         }
                         ossl_conn_maybe_log_first_shutdown(cc, "accept_and_register_new_stream DONE");
