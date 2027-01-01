@@ -11,7 +11,7 @@
 [uri ../../nslog/files/ns_accesslog.html {ns_accesslog scan next}] ?-maxrecords /integer/? ?-maxbytes /integer/? ?-maxscanbytes /integer/? ?-timeout /time/? /handle/
 [uri ../../nslog/files/ns_accesslog.html {ns_accesslog scan open}] ?-filename /value/? ?-format auto|common|combined? ?-timingcolumn /value/? ?-requesttime auto|true|false? ?-extendedheaders /value/? ?-tail /value/? ?-encoding /value/? ?-offset /value/? ?-endoffset /value/? ?-checkpoint /value/? ?-maxlinebytes /integer/?
 [uri ../../nslog/files/ns_accesslog.html {ns_accesslog scan triples}] ?-offset /integer/? ?-limit /integer/? /batch/
-[uri ../../naviserver/files/ns_addrbyhost.html {ns_addrbyhost}] ?-all? ?--? /hostname/
+[uri ../../naviserver/files/ns_addrbyhost.html {ns_addrbyhost}] ?-all? ?-timeout /time/? ?--? /hostname/
 [uri ../../naviserver/files/ns_adp_abort.html {ns_adp_abort}] ?/retval/?
 [uri ../../naviserver/files/ns_adp_append.html {ns_adp_append}] /string .../
 [uri ../../naviserver/files/ns_adp_argc.html {ns_adp_argc}]
@@ -56,6 +56,7 @@
 [uri ../../naviserver/files/ns_schedule.html {ns_after}] /interval/ /script/ ?/arg .../?
 [uri ../../naviserver/files/ns_asynclogfile.html {ns_asynclogfile close}] /fd/
 [uri ../../naviserver/files/ns_asynclogfile.html {ns_asynclogfile open}] /filename/ ?/mode/?
+[uri ../../naviserver/files/ns_asynclogfile.html {ns_asynclogfile stats}]
 [uri ../../naviserver/files/ns_asynclogfile.html {ns_asynclogfile write}] ?-binary? ?-sanitize 0|1|2|3? /fd/ /line/
 [uri ../../naviserver/files/ns_atclose.html {ns_atclose}] /script/ ?/arg .../?
 [uri ../../naviserver/files/ns_atsignal.html {ns_atexit}] /script/ ?/arg .../?
@@ -305,7 +306,7 @@
 [uri ../../naviserver/files/ns_hmac.html {ns_hmac file}] ?-digest /value/? ?-encoding /value/? /key/ /filename .../
 [uri ../../naviserver/files/ns_hmac.html {ns_hmac new}] ?-digest /value/? -key /value/
 [uri ../../naviserver/files/ns_hmac.html {ns_hmac string}] ?-digest /value/? ?-encoding /value/? /key/ /message/
-[uri ../../naviserver/files/ns_hostbyaddr.html {ns_hostbyaddr}] /address/
+[uri ../../naviserver/files/ns_hostbyaddr.html {ns_hostbyaddr}] ?-timeout /time/? ?--? /address/
 [uri ../../naviserver/files/ns_hotp.html {ns_hotp}] ?-digest /value/? ?-digits /integer/? ?-key /value/? /counter/
 [uri ../../naviserver/files/ns_hrefs.html {ns_hrefs}] /html/
 [uri ../../naviserver/files/ns_htmlselect.html {ns_htmlselect}] ?-multi? ?-sort? ?-labels /labels/? /name/ /values/ ?/selectedData/?
@@ -458,13 +459,14 @@
 [uri ../../naviserver/files/ns_mutex.html {ns_mutex trylock}] /mutexId/
 [uri ../../naviserver/files/ns_mutex.html {ns_mutex unlock}] /mutexId/
 [uri ../../naviserver/files/ns_normalizepath.html {ns_normalizepath}] /path/
+[uri ../../naviserver/files/ns_package_provenance.html {ns_package_provenance get}] /package/ ?/version/?
 [uri ../../naviserver/files/ns_pagepath.html {ns_pagepath}] ?-host /value/? ?--? ?/path-segment .../?
 [uri ../../naviserver/files/ns_config.html {ns_param}] /key/ /value/
 [uri ../../naviserver/files/ns_parseargs.html {ns_parseargs}] /argspec/ /arg .../
 [uri ../../naviserver/files/ns_parsefieldvalue.html {ns_parsefieldvalue}] ?-lower? ?-single? ?-strict? ?--? /fieldvalue/
 [uri ../../naviserver/files/ns_parseheader.html {ns_parseheader}] ?-prefix /value/? /set/ /headerline/
 [uri ../../naviserver/files/ns_parsehostport.html {ns_parsehostport}] ?-strict? ?--? /hostport/
-[uri ../../naviserver/files/textutil-cmds.html {ns_parsehtml}] ?-noangle? ?-onlytags? ?--? /html/
+[uri ../../naviserver/files/textutil-cmds.html {ns_parsehtml}] ?-noangle? ?-onlytags? ?-status? ?--? /html/
 [uri ../../naviserver/files/ns_parsehttptime.html {ns_parsehttptime}] /httptime/
 [uri ../../naviserver/files/ns_parsemessage.html {ns_parsemessage}] /message/
 [uri ../../naviserver/files/ns_parsequery.html {ns_parsequery}] ?-charset /value/? ?-fallbackcharset /value/? ?--? /querystring/
@@ -514,17 +516,17 @@
 [uri ../../nsdb/files/ns_dbquotevalues.html {ns_quotelisttolist}] /value/
 [uri ../../naviserver/files/ns_rand.html {ns_rand}] ?/maximum/?
 [uri ../../naviserver/files/textutil-cmds.html {ns_reflow_text}] ?-width /integer/? ?-offset /integer/? ?-prefix /value/? ?--? /text/
-[uri ../../naviserver/files/ns_register.html {ns_register_adp}] ?-constraints /constraints/? ?-noinherit? ?-expires /time/? ?-options autoabort|detailerror|displayerror|expire|cache|safe|singlescript|stricterror|trace|trimspace|stream? ?--? /method/ /url/ ?/file/?
-[uri ../../naviserver/files/ns_register.html {ns_register_auth}] ?-authority /value/? ?-first? ?--? request|user /script/ ?/arg .../?
+[uri ../../naviserver/files/ns_register.html {ns_register_adp}] ?-server /server/? ?-constraints /constraints/? ?-noinherit? ?-expires /time/? ?-options autoabort|detailerror|displayerror|expire|cache|safe|singlescript|stricterror|trace|trimspace|stream? ?--? /method/ /url/ ?/file/?
+[uri ../../naviserver/files/ns_register.html {ns_register_auth}] ?-server /server/? ?-authority /value/? ?-first? ?--? request|user /script/ ?/arg .../?
 [uri ../../nscgi/files/ns_register_cgi.html {ns_register_cgi}] ?-constraints /constraints/? ?-noinherit? ?-matchsegments? ?-path /value/? ?--? /method/ /url/
-[uri ../../naviserver/files/ns_register.html {ns_register_fastpath}] ?-constraints /constraints/? ?-noinherit? ?--? /method/ /url/
-[uri ../../naviserver/files/ns_register.html {ns_register_fasturl2file}] ?-noinherit? ?--? /url/ ?/basepath/?
-[uri ../../naviserver/files/ns_register.html {ns_register_filter}] ?-constraints /constraints/? ?-first? ?--? preauth|postauth|trace /method/ /urlpattern/ /script/ ?/arg .../?
-[uri ../../naviserver/files/ns_register.html {ns_register_proc}] ?-constraints /constraints/? ?-noinherit? ?--? /method/ /url/ /script/ ?/arg .../?
-[uri ../../naviserver/files/ns_register.html {ns_register_proxy}] /method/ /protocol/ /script/ ?/arg .../?
-[uri ../../naviserver/files/ns_register.html {ns_register_tcl}] ?-constraints /constraints/? ?-noinherit? ?--? /method/ /url/ ?/file/?
-[uri ../../naviserver/files/ns_register.html {ns_register_trace}] ?-constraints /constraints/? /method/ /urlpattern/ /script/ ?/arg .../?
-[uri ../../naviserver/files/ns_register.html {ns_register_url2file}] ?-noinherit? ?--? /url/ /script/ ?/arg .../?
+[uri ../../naviserver/files/ns_register.html {ns_register_fastpath}] ?-server /server/? ?-constraints /constraints/? ?-noinherit? ?--? /method/ /url/
+[uri ../../naviserver/files/ns_register.html {ns_register_fasturl2file}] ?-server /server/? ?-noinherit? ?--? /url/ ?/basepath/?
+[uri ../../naviserver/files/ns_register.html {ns_register_filter}] ?-server /server/? ?-constraints /constraints/? ?-first? ?--? preauth|postauth|trace /method/ /urlpattern/ /script/ ?/arg .../?
+[uri ../../naviserver/files/ns_register.html {ns_register_proc}] ?-server /server/? ?-constraints /constraints/? ?-noinherit? ?--? /method/ /url/ /script/ ?/arg .../?
+[uri ../../naviserver/files/ns_register.html {ns_register_proxy}] ?-server /server/? ?--? /method/ /protocol/ /script/ ?/arg .../?
+[uri ../../naviserver/files/ns_register.html {ns_register_tcl}] ?-server /server/? ?-constraints /constraints/? ?-noinherit? ?--? /method/ /url/ ?/file/?
+[uri ../../naviserver/files/ns_register.html {ns_register_trace}] ?-server /server/? ?-constraints /constraints/? /method/ /urlpattern/ /script/ ?/arg .../?
+[uri ../../naviserver/files/ns_register.html {ns_register_url2file}] ?-server /server/? ?-noinherit? ?--? /url/ /script/ ?/arg .../?
 [uri ../../naviserver/files/ns_ictl.html {ns_reinit}]
 [uri ../../naviserver/files/ns_return.html {ns_respond}] ?-status /integer/? ?-type /value/? ?-length /integer/? ?-headers /setId/? ?-string /value/? ?-file /value/? ?-fileid /value/? ?-data /data/?
 [uri ../../naviserver/files/ns_schedule.html {ns_resume}] /id/
@@ -567,7 +569,7 @@
 [uri ../../naviserver/files/ns_sema.html {ns_sema wait}] /handle/
 [uri ../../naviserver/files/ns_sendmail.html {ns_sendmail}] -to /value/ -from /value/ ?-subject /value/? ?-body /value/? ?-headers /value/? ?-bcc /value/? ?-cc /value/?
 [uri ../../naviserver/files/ns_sendmail.html {ns_sendmail_config}] ?log?
-[uri ../../naviserver/files/ns_server.html {ns_server}] ?-server /server/? ?-pool /value/? active ?-checkforproxy?
+[uri ../../naviserver/files/ns_server.html {ns_server}] ?-server /server/? ?-pool /value/? active ?-checkforproxy? ?-logidentifier? ?-timings?
 [uri ../../naviserver/files/ns_server.html {ns_server}] ?-server /server/? ?-pool /value/? all ?-checkforproxy?
 [uri ../../naviserver/files/ns_server.html {ns_server}] ?-server /server/? authprocs
 [uri ../../naviserver/files/ns_server.html {ns_server}] ?-server /server/? charset ?output|url|formfallback?
@@ -594,7 +596,7 @@
 [uri ../../naviserver/files/ns_server.html {ns_server}] ?-server /server/? ?-pool /value/? unmap ?-noinherit? /mapspec/
 [uri ../../naviserver/files/ns_server.html {ns_server}] ?-server /server/? url2file
 [uri ../../naviserver/files/ns_server.html {ns_server}] ?-server /server/? vhostenabled
-[uri ../../naviserver/files/ns_server.html {ns_server}] ?-server /server/? ?-pool /value/? waiting
+[uri ../../naviserver/files/ns_server.html {ns_server}] ?-server /server/? ?-pool /value/? waiting ?-resetpeak?
 [uri ../../naviserver/files/ns_serverpath.html {ns_serverpath}] ?-host /value/? ?--? ?/path-segment .../?
 [uri ../../naviserver/files/ns_serverrootproc.html {ns_serverrootproc}] /script/ ?/arg .../?
 [uri ../../naviserver/files/ns_set.html {ns_set array}] /setId/
@@ -628,7 +630,7 @@
 [uri ../../naviserver/files/ns_setprivileges.html {ns_setgroup}] /group/
 [uri ../../naviserver/files/ns_setprivileges.html {ns_setuser}] /user/
 [uri ../../naviserver/files/ns_sha1.html {ns_sha1}] ?-binary? ?--? /string/
-[uri ../../naviserver/files/ns_register.html {ns_shortcut_filter}] ?-constraints /constraints/? preauth|postauth|trace /method/ /urlpattern/
+[uri ../../naviserver/files/ns_register.html {ns_shortcut_filter}] ?-server /server/? ?-constraints /constraints/? preauth|postauth|trace /method/ /urlpattern/
 [uri ../../naviserver/files/ns_shutdown.html {ns_shutdown}] ?-restart? ?--? ?/timeout/?
 [uri ../../naviserver/files/ns_sleep.html {ns_sleep}] /duration/
 [uri ../../naviserver/files/ns_sls.html {ns_sls array}]
@@ -683,8 +685,8 @@
 [uri ../../naviserver/files/textutil-cmds.html {ns_trim}] ?-subst? ?-delimiter /value/? ?-prefix /value/? ?--? /text/
 [uri ../../naviserver/files/ns_truncate.html {ns_truncate}] /filename/ ?/length/?
 [uri ../../naviserver/files/textutil-cmds.html {ns_unquotehtml}] /html/
-[uri ../../naviserver/files/ns_register.html {ns_unregister_op}] ?-allconstraints? ?-noinherit? ?-recurse? ?-server /server/? ?--? /method/ /url/
-[uri ../../naviserver/files/ns_register.html {ns_unregister_url2file}] ?-noinherit? ?-recurse? ?-server /server/? ?--? /url/
+[uri ../../naviserver/files/ns_register.html {ns_unregister_op}] ?-server /server/? ?-allconstraints? ?-noinherit? ?-recurse? ?--? /method/ /url/
+[uri ../../naviserver/files/ns_register.html {ns_unregister_url2file}] ?-server /server/? ?-noinherit? ?-recurse? ?--? /url/
 [uri ../../naviserver/files/ns_schedule.html {ns_unschedule_proc}] /id/
 [uri ../../naviserver/files/ns_upload_stats.html {ns_upload_stats}] /key/
 [uri ../../naviserver/files/ns_url2file.html {ns_url2file}] /url/
