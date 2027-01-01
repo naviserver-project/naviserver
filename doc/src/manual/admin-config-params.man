@@ -81,6 +81,64 @@ The accepted parameters are determined by the module implementation, such as
 [include include/config-parameters-module-quic.man]
 
 
+[subsection {STARTTLS}]
+
+Plaintext drivers that upgrade connections with STARTTLS can share a
+server TLS context through [cmd Ns_DriverGetServerCtx]. They do not set
+[const NS_DRIVER_SSL] and need not store HTTPS-specific configuration in
+[const Ns_Driver.arg]. This API is available in NaviServer 5.2 and newer.
+
+[para]
+[example {
+int Ns_DriverGetServerCtx(Ns_Driver *driver, const char *server,
+                         Tcl_Interp *interp,
+                         Ns_DriverServerCtxInitProc *initProc, void *arg,
+                         NS_TLS_SSL_CTX **ctxPtr);
+
+int initializer(Tcl_Interp *interp, void *arg, NS_TLS_SSL_CTX **ctxPtr);
+}]
+The server must already be mapped by this driver. On the first successful
+call, the initializer creates a context using the module's TLS settings.
+All host aliases of that server in the driver map receive the same context.
+Later calls return it without invoking the initializer again. A failed
+initialization is not cached. Implicit-TLS drivers are rejected; their SNI
+and dynamic-host paths retain their existing implementation.
+
+[para]
+Initialization and publication are serialized. The initializer must not
+reenter this API, including through a logging callback. It returns
+[const TCL_OK] with a non-null context and transfers its owning reference
+to the driver. On failure it cleans up partial allocations, sets the
+interpreter result, and returns [const TCL_ERROR]. The API clears the output
+pointer on failure. The factory and its argument are not retained.
+
+[para]
+[emph {Context ownership}]
+
+The returned pointer is borrowed. Callers must not free or mutate it.
+The driver retains contexts for the process lifetime, like its host maps;
+this bounds retained contexts by the number of mapped servers rather than
+connections. Each connection still owns an SSL object and must release it
+on both success and failure paths. Outgoing client contexts have separate
+ownership and must also be released.
+
+[para]
+Contexts created with [cmd Ns_TLS_CtxServerCreateCfg] participate in
+NaviServer's certificate reload table. Use an empty ALPN string for
+protocols that do not negotiate ALPN. For an independently owned context,
+[cmd Ns_TLS_CtxFree] removes its reload-table registration before releasing
+the context reference; it must not be used on a borrowed driver context.
+
+[para]
+[emph {Certificate renewal}]
+
+After replacing certificate and key files, invoke [cmd {ns_certctl reload}]
+or signal NaviServer with SIGHUP. File replacement alone does not reload
+cached contexts. Check the system log for failures; existing TLS connections
+retain their established sessions and new connections use the updated
+certificate. Driver context acquisition does not perform SNI selection or
+reuse an HTTPS driver's context merely because certificate paths match.
+
 [section {Per-Server Configuration Sections}]
 
 

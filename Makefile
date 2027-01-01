@@ -66,16 +66,19 @@ else
   SUBMAKE_SILENT :=
 endif
 
-distfiles = $(SUBDIRS) doc tcl contrib include tests win win32 configure m4 \
-	Makefile Makefile.win32 autogen.sh install-sh missing aclocal.m4 configure.ac \
+distfiles = $(SUBDIRS) doc tcl contrib include tests win win32 m4 \
+	Makefile Makefile.win32 autogen.sh install-sh missing configure.ac \
 	config.guess config.sub ca-bundle.crt \
 	index.adp returnnotice.adp \
-	README.md NEWS.md LICENSE naviserver.rdf naviserver.rdf.in \
-	version_include.man.in install-from-repository.tcl
-
-distconf = conf/sample-config.tcl.in conf/simple-config.tcl \
+	README.md NEWS.md LICENSE naviserver.rdf.in \
+	version_include.man.in install-from-repository.tcl \
+	conf/sample-config.tcl.in conf/simple-config.tcl \
 	conf/nsd-config.tcl conf/nsd-config.d \
 	conf/openacs-config.tcl conf/openacs-config.d
+
+distgenerated = configure aclocal.m4 naviserver.rdf
+disttestcerts = $(addprefix $(TEST_CERT_DIR)/,ca.crt ca.ext client.crt client.ext \
+	client.key server.crt server.ext server.key)
 
 # Top-level goals
 all:     $(SUBDIRS:%=all-%) configs
@@ -811,31 +814,36 @@ config.guess:
 config.sub:
 	curl -s -fS -k -L -o config.sub 'https://git.savannah.gnu.org/gitweb/?p=config.git;a=blob_plain;f=config.sub;hb=HEAD'
 
-dist: config.guess config.sub clean configs
-	$(RMRF) naviserver-$(NS_PATCH_LEVEL)
-	$(MKDIR) naviserver-$(NS_PATCH_LEVEL)
-	$(MKDIR) naviserver-$(NS_PATCH_LEVEL)/conf
-	$(MKDIR) naviserver-$(NS_PATCH_LEVEL)/certificates
-	$(CP) $(distfiles) naviserver-$(NS_PATCH_LEVEL)
-	$(CP) $(distconf) naviserver-$(NS_PATCH_LEVEL)/conf/
-	$(RM) naviserver-$(NS_PATCH_LEVEL)/include/{config.h,Makefile.global,Makefile.module,stamp-h1}
-	$(RM) naviserver-$(NS_PATCH_LEVEL)/tcl/initdebug.tcl
-	$(RM) naviserver-$(NS_PATCH_LEVEL)/*/*-{debug,gn} naviserver-$(NS_PATCH_LEVEL)/*/*/*-{debug,gn}
-	$(RM) naviserver-$(NS_PATCH_LEVEL)/*/*.pid naviserver-$(NS_PATCH_LEVEL)/*/*/*.pid  naviserver-$(NS_PATCH_LEVEL)/*/*/*/*.pid
-	$(RM) naviserver-$(NS_PATCH_LEVEL)/*/*.diff
-	$(RM) naviserver-$(NS_PATCH_LEVEL)/tests/testserver/access.log
-	git log --date-order --name-status --date=short  >naviserver-$(NS_PATCH_LEVEL)/ChangeLog
-	if [ -f $(HOME)/scripts/fix-typos.tcl ]; then \
-		(cd naviserver-$(NS_PATCH_LEVEL)/; $(TCLSH_PROG) $(HOME)/scripts/fix-typos.tcl -name Change\*) \
-	fi;
-	find naviserver-$(NS_PATCH_LEVEL) -type f -name '.[a-zA-Z_]*' -exec rm \{} \;
-	find naviserver-$(NS_PATCH_LEVEL) -name '*-original' -exec rm \{} \;
-	find naviserver-$(NS_PATCH_LEVEL) -name '[a-z]*.pem' -exec rm \{} \;
-	find naviserver-$(NS_PATCH_LEVEL) -name '*.c-*' -exec rm \{} \;
-	find naviserver-$(NS_PATCH_LEVEL) -name '*.h-*' -exec rm \{} \;
-	find naviserver-$(NS_PATCH_LEVEL) -name '*~' -exec rm \{} \;
-	tar czf naviserver-$(NS_PATCH_LEVEL).tar.gz --exclude='*/.*' --no-xattrs --disable-copyfile --exclude="._*" naviserver-$(NS_PATCH_LEVEL)
-	$(RMRF) naviserver-$(NS_PATCH_LEVEL)
+# Package the tracked working-tree files plus the release build outputs.
+# Keep the staging area private and publish the archive only after tar succeeds.
+.PHONY: dist
+dist: config.guess config.sub
+	@set -e; \
+	distname=naviserver-$(NS_PATCH_LEVEL); \
+	stage=$$(mktemp -d "./.$$distname-dist.XXXXXX"); \
+	trap '$(RMRF) "$$stage"' 0; \
+	trap 'exit 1' 1 2 3 15; \
+	$(MKDIR) "$$stage/$$distname" "$$stage/$$distname/certificates"; \
+	git ls-files -z -- $(distfiles) > "$$stage/files"; \
+	for file in $(distgenerated); do printf '%s\0' "$$file"; done >> "$$stage/files"; \
+	for file in $(disttestcerts); do \
+	    if test -f "$$file"; then printf '%s\0' "$$file"; fi; \
+	done >> "$$stage/files"; \
+	if test -d doc/html; then \
+	    find doc/html -name '.*' -prune -o -type f \( -name '*.html' -o -name '*.css' -o -name '*.png' \) -print0 >> "$$stage/files"; \
+	fi; \
+	if test -d doc/man; then \
+	    find doc/man -name '.*' -prune -o -type f -name '*.nroff' -print0 >> "$$stage/files"; \
+	fi; \
+	COPYFILE_DISABLE=1 tar -cf "$$stage/files.tar" --no-recursion --null -T "$$stage/files"; \
+	tar -xf "$$stage/files.tar" -C "$$stage/$$distname"; \
+	git log --date-order --name-status --date=short > "$$stage/ChangeLog"; \
+	if test -f "$(HOME)/scripts/fix-typos.tcl"; then \
+	    (cd "$$stage" && $(TCLSH_PROG) "$(HOME)/scripts/fix-typos.tcl" -name ChangeLog); \
+	fi; \
+	mv "$$stage/ChangeLog" "$$stage/$$distname/ChangeLog"; \
+	COPYFILE_DISABLE=1 tar -czf "$$stage/$$distname.tar.gz" --exclude='*/.*' --no-xattrs -C "$$stage" "$$distname"; \
+	mv -f "$$stage/$$distname.tar.gz" "$$distname.tar.gz"
 
 # --------------------------------------------------------------------
 # Config generation from fragment directories
