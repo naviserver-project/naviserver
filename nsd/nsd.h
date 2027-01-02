@@ -777,6 +777,7 @@ typedef struct Conn {
     Tcl_Encoding urlEncoding;
 
     size_t nContentSent;
+    bool peerAborted;        /* client went away while sending, see Ns_ConnClose */
     ssize_t responseLength;  /* -1 for: not specified */
     int responseStatus;
     int recursionCount;
@@ -2014,6 +2015,12 @@ NS_EXTERN ssize_t NsDriverSend(Sock *sockPtr, const struct iovec *bufs, int nbuf
 
 NS_EXTERN Ns_ReturnCode NsDriverSendWait(Sock *sockPtr, const Ns_Time *timeoutPtr)
     NS_GNUC_NONNULL(1);
+
+NS_EXTERN bool NsSockPeerAborted(const Sock *sockPtr)
+    NS_GNUC_NONNULL(1) NS_GNUC_PURE;
+
+NS_EXTERN bool NsConnPeerAborted(const Conn *connPtr)
+    NS_GNUC_NONNULL(1) NS_GNUC_PURE;
 
 NS_EXTERN ssize_t NsDriverSendFile(Sock *sockPtr, Ns_FileVec *bufs, int nbufs, unsigned int flags)
     NS_GNUC_NONNULL(1,2);

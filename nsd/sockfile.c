@@ -354,6 +354,12 @@ SendFile(Ns_Sock *sock, int fd, off_t offset, size_t length, unsigned int flags)
                 sent = 0;
             } else if (errno == EINVAL || errno == ENOSYS) {
                 sent = ns_sendfile(sock, fd, offset, length);
+            } else {
+                /*
+                 * Keep the cause (e.g. EPIPE when the client went away)
+                 * for the caller, as the driver send callbacks do.
+                 */
+                Ns_SockSetSendErrno(sock, (unsigned long)errno);
             }
         }
 # elif defined(HAVE_BSD_SENDFILE)
