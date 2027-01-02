@@ -119,27 +119,19 @@ case "$system" in
         LDLIB="$LDLIB -nostartfiles"
       ;;
     esac
-    CCRPATH="\$(CCRFLAG):\$(INSTLIB)"
-    LDRPATH="\$(LDRFLAG):\$(INSTLIB)"
+    # TEA's linker flags already contain the runtime path argument.
+    LIB_RUNTIME_DIR='$(INSTLIB)'
     if test "$TCL_EXEC_PREFIX" != "$prefix"; then
-      CCRPATH="$CCRPATH \$(CCRFLAG):\$(TCL_EXEC_PREFIX)/lib"
-      LDRPATH="$LDRPATH \$(LDRFLAG):\$(TCL_EXEC_PREFIX)/lib"
+      LIB_RUNTIME_DIR="$LIB_RUNTIME_DIR:\$(TCL_EXEC_PREFIX)/lib"
     fi
     if test -d /usr/lib/lwp; then
-      CCRPATH="$CCRPATH \$(CCRFLAG):/usr/lib/lwp"
-      LDRPATH="$LDRPATH \$(LDRFLAG):/usr/lib/lwp"
+      LIB_RUNTIME_DIR="$LIB_RUNTIME_DIR:/usr/lib/lwp"
     fi
     LDSO="\$(LDLIB)"
-    CCRPATHS="\$(CCRPATH)"
-    LDRPATHS="\$(LDRPATH)"
     CCRFLAG=$CC_SEARCH_FLAGS
     LDRFLAG=$LD_SEARCH_FLAGS
-    if test "$CCRFLAG" = "" ; then
-      CCRPATH=
-    fi
-    if test "$LDRFLAG" = "" ; then
-      LDRPATH=
-    fi
+    CCRPATH='$(CCRFLAG)'
+    LDRPATH='$(LDRFLAG)'
   ;;
 esac
 
@@ -149,6 +141,7 @@ AC_SUBST([EXEEXT])
 AC_SUBST([SRCDIR])
 AC_SUBST([LDLIB])
 AC_SUBST([LDSO])
+AC_SUBST([LIB_RUNTIME_DIR])
 AC_SUBST([CCRFLAG])
 AC_SUBST([LDRFLAG])
 AC_SUBST([CCRPATH])
